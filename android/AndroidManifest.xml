@@ -1,6 +1,6 @@
 <?xml version="1.0"?>
 <!-- Raster FPS on Android (Qt for Android). Landscape only, full screen, network for multiplayer.
-     Qt fills in the -- %% ... %% -- placeholders when it packages the app. -->
+     Qt fills in the INSERT_APP_LIB_NAME / INSERT_APP_ARGUMENTS placeholders when it packages the app. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
           package="com.cglab.rasterfps"
           android:installLocation="auto"
