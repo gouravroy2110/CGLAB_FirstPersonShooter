@@ -3001,8 +3001,15 @@ void MainWindow::enableTouchUI()
 void MainWindow::paintEvent(QPaintEvent *)
 {
     QPainter p(this);
-    if (m_rasterZoom == 1 && width() == W && height() == H) { p.drawImage(0, 0, m_buf); return; }
-    p.drawImage(0, 0, composeDisplay(width(), height()));
+    // Compose at the screen's real pixel size. On a phone the window measures ~2.6x fewer logical
+    // pixels than the panel has; upscaling into that would first SHRINK the frame, dropping whole
+    // pixel rows and columns (1-pixel text strokes vanish). In device pixels it is only ever enlarged.
+    const qreal dpr = devicePixelRatioF();
+    if (dpr == 1.0 && m_rasterZoom == 1 && width() == W && height() == H) { p.drawImage(0, 0, m_buf); return; }
+    const int dw = int(std::lround(width() * dpr)), dh = int(std::lround(height() * dpr));
+    composeDisplay(dw, dh);
+    m_display.setDevicePixelRatio(dpr);
+    p.drawImage(0, 0, m_display);
 }
 
 const QImage &MainWindow::composeDisplay(int ww, int wh)
