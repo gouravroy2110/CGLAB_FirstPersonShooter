@@ -85,6 +85,9 @@ ios {
     QMAKE_INFO_PLIST = $$PWD/ios/Info.plist
     QMAKE_TARGET_BUNDLE_PREFIX = com.cglab
     QMAKE_BUNDLE = rasterfps
+    # The game only plays its own synthesised audio: link Apple's native media backend,
+    # not the FFmpeg one (its FFmpeg libraries aren't part of a static iOS link)
+    QTPLUGIN.multimedia = darwinmediaplugin
 }
 
 # Default rules for deployment

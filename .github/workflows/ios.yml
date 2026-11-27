@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [feature/campaign]
-    paths: ['.github/workflows/ios.yml']
+    paths: ['.github/workflows/ios.yml', 'fps_game.pro', 'ios/**']
 
 jobs:
   ios:
