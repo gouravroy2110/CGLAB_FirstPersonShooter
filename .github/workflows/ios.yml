@@ -1,0 +1,43 @@
+# Builds an unsigned iPhone app (.ipa) on a GitHub macOS runner, for sideloading from Windows
+# (Sideloadly / AltStore sign it with your own Apple ID). Run it from the Actions tab, or push
+# a change to this file.
+name: iOS build
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/campaign]
+    paths: ['.github/workflows/ios.yml']
+
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt 6.11.1 for iOS
+        run: |
+          python3 -m pip install --break-system-packages aqtinstall
+          python3 -m aqt install-qt mac ios 6.11.1 --autodesktop -m qtmultimedia -O "$HOME/Qt"
+          ls "$HOME/Qt/6.11.1"
+
+      - name: Build (Release, unsigned)
+        run: |
+          mkdir build && cd build
+          "$HOME/Qt/6.11.1/ios/bin/qmake" ../fps_game.pro CONFIG+=release
+          xcodebuild -project fps_game.xcodeproj -target fps_game -configuration Release \
+                     -sdk iphoneos CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO build
+
+      - name: Package .ipa
+        run: |
+          APP=$(find build -name "*.app" -path "*iphoneos*" -type d | head -1)
+          echo "app: $APP"
+          test -n "$APP"
+          mkdir Payload && cp -R "$APP" Payload/
+          zip -qr RasterFPS.ipa Payload
+          ls -lh RasterFPS.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RasterFPS-ipa
+          path: RasterFPS.ipa
