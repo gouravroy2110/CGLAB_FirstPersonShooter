@@ -3273,6 +3273,49 @@ bool MainWindow::snapshot(const QString &dir)
     // --- Ashen City: acid hazard test ------------------------------------------------
     start(4);
     place(16.5f, 29.5f, 0.f); run(10); save("36_ashen_city_acid_hazard");
+    {   // where phones dropped to ~15 fps: standing in acid in Ashen City (phone graphics on)
+        bool fast0 = m_fastGfx; m_fastGfx = true;
+        QElapsedTimer t; t.start();
+        qint64 advNs = 0, renNs = 0;
+        for (int i = 0; i < 60; i++) {
+            QElapsedTimer a; a.start();
+            m_gs.player.hp = 9999; advance(1.f / 60.f);
+            advNs += a.nsecsElapsed(); a.restart();
+            render();
+            renNs += a.nsecsElapsed();
+        }
+        QStringList parts;
+        parts << QString("[loop: advance %1, render %2]").arg(advNs / 60.0 / 1e6, 0, 'f', 2).arg(renNs / 60.0 / 1e6, 0, 'f', 2);
+        auto stage = [&](const char *name, auto fn) {
+            QElapsedTimer t2; t2.start();
+            for (int i = 0; i < 30; i++) fn();
+            parts << QString("%1 %2").arg(name).arg(t2.nsecsElapsed() / 30.0 / 1e6, 0, 'f', 2);
+        };
+        computeView();
+        stage("terrain", [&] { renderTerrain(); });
+        stage("sky", [&] { renderSky(); });
+        stage("actors3d", [&] { renderActors3D(); });
+        stage("sprites", [&] { renderSprites(); });
+        stage("particles", [&] { renderParticles(); });
+        stage("worldfx", [&] { renderWorldFX(); });
+        stage("pixelate", [&] { pixelate(); });
+        stage("bossfx", [&] { renderBossFX(); });
+        stage("missionworld", [&] { renderMissionWorld(); });
+        stage("tracers", [&] { renderTracers(); });
+        stage("weather", [&] { renderWeather(); });
+        stage("flashlight", [&] { renderFlashlight(); });
+        stage("lensflare", [&] { renderLensFlare(); });
+        stage("casings", [&] { renderCasings(); });
+        stage("reflex", [&] { renderReflexSight(); });
+        stage("screenflash", [&] { renderScreenFlash(); });
+        stage("radio", [&] { renderRadio(); flushText(); });
+        stage("viewmodel", [&] { renderViewModel(); });
+        stage("postfx", [&] { renderPostFX(); });
+        stage("hud", [&] { renderHUD(); flushText(); });
+        stage("advance", [&] { m_gs.player.hp = 9999; advance(1.f / 60.f); });
+        log(QString("ashen acid profile: %1 ms/frame; %2").arg(t.nsecsElapsed() / 60.0 / 1e6, 0, 'f', 2).arg(parts.join(", ")));
+        m_fastGfx = fast0;
+    }
 
     // --- Combat frame on hills + perf ------------------------------------------------
     start(1);

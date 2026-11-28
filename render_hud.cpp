@@ -6,6 +6,7 @@
 //  font in pixelfont.h. No vector drawing (QPainter paths/fonts) is used.
 // =============================================================================
 #include "mainwindow.h"
+#include "parallel.h"
 #include "gunbuild.h"
 #include "gunmodels.h"
 #include "pixelfont.h"
@@ -194,7 +195,7 @@ void MainWindow::renderPostFX()
     int acid = int(m_acidFlash * (0.6f + 0.4f * std::sin(m_time * 14.f)) * 256);
     if (!fl && !desat && !acid && !dmg && !low) {
         // Fast path: vignette only, skipping the untouched centre of each row
-        for (int y = 0; y < H; y++) {
+        parallelColumns(H, [&](int y) {
             uint32_t *row = m_pixels + y * W;
             const uint16_t *vd = &vigDark[y * W];
             for (int pass = 0; pass < 2; pass++) {
@@ -204,7 +205,7 @@ void MainWindow::renderPostFX()
                     row[x] = 0xFF000000 | ((((c & 0xFF00FF) * k) >> 8) & 0xFF00FF) | ((((c & 0x00FF00) * k) >> 8) & 0x00FF00);
                 }
             }
-        }
+        }, 16);
         return;
     }
     uint32_t hc = m_curHazardColor ? m_curHazardColor : THEMES[m_theme].hazLight;
@@ -212,7 +213,8 @@ void MainWindow::renderPostFX()
     if (m_theme == BIO_DESERT && m_curHazardName && strcmp(m_curHazardName, "TAR") == 0) {
         tr = 180; tg = 120; tb = 40;
     }
-    for (int i = 0; i < W * H; i++) {
+    parallelColumns(H, [&](int y) {                         // a full-screen pass: rows on every core
+      for (int i = y * W, iEnd = i + W; i < iEnd; i++) {
         uint32_t c = m_pixels[i];
         int r = R(c), g = G(c), b = B(c);
         if (fl) { r += (46 * fl) >> 8; g += (30 * fl) >> 8; b += (10 * fl) >> 8; }
@@ -233,7 +235,8 @@ void MainWindow::renderPostFX()
             r += ((200 - r) * std::min(256, k)) >> 8; g = (g * (256 - std::min(256, k))) >> 8; b = (b * (256 - std::min(256, k))) >> 8;
         }
         m_pixels[i] = 0xFF000000 | (uint32_t(std::min(255, r)) << 16) | (uint32_t(std::min(255, g)) << 8) | uint32_t(std::min(255, b));
-    }
+      }
+    }, 16);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

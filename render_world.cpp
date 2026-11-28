@@ -67,6 +67,11 @@ void MainWindow::renderTerrain()
     static int lightLut[256];
     if (lightLut[100] != 256) for (int i = 0; i < 256; i++) lightLut[i] = i * 256 / 100;
 
+    // How far to march: MAXD is where the default fog leaves ~3% of the scene; in thick
+    // weather fog (dust, ash, blizzard) that point is much closer, and terrain beyond it
+    // is already haze, so the march stops there and saves the work
+    const float maxD = clampf(3.6f / std::max(1e-3f, T.fogDensity), 20.f, MAXD);
+
     // Every column is independent, so the screen is split into bands that are
     // marched in parallel on the CPU cores (each thread writes only its own columns)
     auto column = [&](int x) {
@@ -232,7 +237,7 @@ void MainWindow::renderTerrain()
 
         float dPrev = 0.05f, hPrev = floorH(m_camX, m_camY);
         for (int g = 0; g < 256 && ytop > 0; g++) {
-            float dExit = std::max(dPrev, std::min(std::min(sdX, sdY), MAXD));
+            float dExit = std::max(dPrev, std::min(std::min(sdX, sdY), maxD));
             if (!solidCell(mapX, mapY)) {
                 // subdivide by projected size so slopes stay smooth
                 float px = m_K * 0.6f * (1.f / dPrev - 1.f / std::max(dExit, dPrev + 1e-3f));
@@ -250,7 +255,7 @@ void MainWindow::renderTerrain()
                 span(dPrev, top, dExit, top, mapX, mapY, 1);
                 dPrev = dExit; hPrev = top;
             }
-            if (dExit >= MAXD) break;
+            if (dExit >= maxD) break;
             int side;
             if (sdX < sdY) { sdX += ddX; mapX += stX; side = 0; } else { sdY += ddY; mapY += stY; side = 1; }
             if (mapX < 0 || mapY < 0 || mapX >= m_mapW || mapY >= m_mapH) break;
@@ -286,16 +291,23 @@ void MainWindow::renderSky()
     const int tr = int(m_skyTint[0] * 256), tg = int(m_skyTint[1] * 256), tb = int(m_skyTint[2] * 256);
     const bool tinted = tr != 256 || tg != 256 || tb != 256;
     const float night = clampf(1.f - m_dayLevel * 1.6f, 0.f, 1.f);
-    for (int x = 0; x < W; x++) {
-        int top = m_colTop[x];
-        for (int y = 0; y < top; y++) {
-            uint32_t c = sky[rowIdx[y] + colIdx[x]];
+    const bool stars = night > 0.f && m_weather == WX_NONE;
+    // row by row (memory order) and on every core: a phone's single core is the bottleneck
+    int topMax = 0;
+    for (int x = 0; x < W; x++) topMax = std::max(topMax, m_colTop[x]);
+    parallelColumns(topMax, [&](int y) {
+        const uint32_t *srow = sky.data() + rowIdx[y];
+        uint32_t *prow = m_pixels + size_t(y) * W;
+        float *drow = m_depth.data() + size_t(y) * W;
+        for (int x = 0; x < W; x++) {
+            if (y >= m_colTop[x]) continue;                      // terrain or a wall here
+            uint32_t c = srow[colIdx[x]];
             if (tinted) c = rgb(std::min(255, (R(c) * tr) >> 8), std::min(255, (G(c) * tg) >> 8), std::min(255, (B(c) * tb) >> 8));
-            if (night > 0.f && m_weather == WX_NONE && hash2(colIdx[x], rowIdx[y] / SKY_W, 17) > 0.9965f && y < m_hor) c = lerpCol(c, rgb(235, 240, 255), night);
-            m_pixels[y * W + x] = c;
-            m_depth[y * W + x] = 1e30f;
+            if (stars && y < m_hor && hash2(colIdx[x], rowIdx[y] / SKY_W, 17) > 0.9965f) c = lerpCol(c, rgb(235, 240, 255), night);
+            prow[x] = c;
+            drow[x] = 1e30f;
         }
-    }
+    }, 8);
     // Sun disc + bloom, only where sky is visible
     float d = SUN_AZIMUTH - facing;
     while (d < -PI) d += 2 * PI;
@@ -307,15 +319,18 @@ void MainWindow::renderSky()
         int x0 = std::max(0, int(sx) - bloom), x1 = std::min(W - 1, int(sx) + bloom);
         int y0 = std::max(0, int(sy) - bloom), y1 = std::min(H - 1, int(sy) + bloom);
         uint32_t core = lerpCol(T.sunColor, rgb(255, 255, 250), 0.7f);
-        for (int y = y0; y <= y1; y++) for (int x = x0; x <= x1; x++) {
-            if (y >= m_colTop[x]) continue;
-            float dx = x - sx, dy = y - sy, r2 = dx * dx + dy * dy;
-            if (r2 <= rad * rad) { m_pixels[y * W + x] = core; continue; }
-            float b = 1.f - r2 / float(bloom * bloom);
-            float c = 1.f - r2 / float(9 * rad * rad);
-            float k = (b > 0 ? b * b * 0.55f : 0.f) + (c > 0 ? c * c * 0.9f : 0.f);
-            if (k > 0) m_cv.add(x, y, withAlpha(T.sunColor, int(255 * clampf(k * T.sunStrength, 0.f, 1.f))));
-        }
+        if (y1 >= y0) parallelColumns(y1 - y0 + 1, [&](int i) {        // the bloom can cover 340 x 340 pixels: rows on every core
+            int y = y0 + i;
+            for (int x = x0; x <= x1; x++) {
+                if (y >= m_colTop[x]) continue;
+                float dx = x - sx, dy = y - sy, r2 = dx * dx + dy * dy;
+                if (r2 <= rad * rad) { m_pixels[y * W + x] = core; continue; }
+                float b = 1.f - r2 / float(bloom * bloom);
+                float c = 1.f - r2 / float(9 * rad * rad);
+                float k = (b > 0 ? b * b * 0.55f : 0.f) + (c > 0 ? c * c * 0.9f : 0.f);
+                if (k > 0) m_cv.add(x, y, withAlpha(T.sunColor, int(255 * clampf(k * T.sunStrength, 0.f, 1.f))));
+            }
+        }, 8);
     }
 }
 
