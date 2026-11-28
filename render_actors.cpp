@@ -127,6 +127,8 @@ static void drawSoldierShadow(Raster3D &r, const WorldCam &cam, const Soldier3D 
 // with distance. With `sh` set it draws the soldier's shadow instead: every
 // vertex is projected onto the ground along the sun and the silhouette is
 // darkened once (stencil), the classic planar-shadow technique.
+static float g_hqDist = 9.f;               // detailed soldiers within this range (phones: closer, see renderActors3D)
+
 static void drawSoldier(Raster3D &r, const WorldCam &cam, const Soldier3D &p, const ShadowProj *sh = nullptr)
 {
     SoldierJoints J; soldierJoints(p, J);
@@ -144,7 +146,7 @@ static void drawSoldier(Raster3D &r, const WorldCam &cam, const Soldier3D &p, co
     // level of detail from the distance to the camera (shadows are always coarse)
     float dist = std::max(0.1f, P(0, 0, 0.5f).z);
     const bool farAway = dist > 18.f;                                      // a few pixels tall: the coarsest shapes
-    const bool hq = !sh && dist < 9.f;                                     // close: materials, anatomy and kit detail
+    const bool hq = !sh && dist < g_hqDist;                                // close: materials, anatomy and kit detail
     const int SEG = sh ? 6 : dist < 4.f ? 12 : dist < 10.f ? 9 : farAway ? 4 : 6;
     const int SIDES = sh ? 6 : dist < 4.f ? 10 : dist < 10.f ? 8 : farAway ? 4 : 6;
     const bool fine = !sh && dist < 9.f;
@@ -561,6 +563,7 @@ void MainWindow::renderProps3D(Raster3D &r, const WorldCam &cam)
 
 void MainWindow::renderActors3D()
 {
+    g_hqDist = m_fastGfx ? 4.f : 9.f;                                      // phone graphics: per-pixel materials only up close
     const Player &pl = m_gs.player;
     const Theme &T = m_env;
     WorldCam cam{m_camX, m_camY, m_eye, pl.dirX, pl.dirY};
@@ -718,7 +721,7 @@ void MainWindow::renderActors3D()
         drawSoldier(r, cam, own);
         r.alpha = 1.f;
     }
-    smoothModelEdges(r.mx0, r.my0, r.mx1, r.my1);
+    if (!m_fastGfx) smoothModelEdges(r.mx0, r.my0, r.mx1, r.my1);        // phone graphics: skip the edge pass
     r.mask = nullptr;
 
     renderProps3D(r, cam);

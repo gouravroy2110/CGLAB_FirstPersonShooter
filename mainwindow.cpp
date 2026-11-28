@@ -20,6 +20,7 @@
 #include "missions.h"
 #include "radiolines.h"
 #include "raster3d.h"
+#include "parallel.h"
 #include <QPainter>
 #include <QDir>
 #include <QKeySequence>
@@ -694,9 +695,9 @@ void MainWindow::tick()
 {
     double now = m_clock.elapsed();
     float dt = float((now - m_lastMs) / 1000.0);
+    m_fps = 0.92 * m_fps + 0.08 / std::max(0.001, double(dt));     // the real rate (it used to stop at 20)
     if (dt > 0.05f) dt = 0.05f;
     if (dt < 0.001f) dt = 0.001f;
-    m_fps = 0.92 * m_fps + 0.08 / double(dt);
     m_lastMs = now;
 
     advance(dt);
@@ -2260,6 +2261,7 @@ void MainWindow::menuConfirm()
         else if (m_menuCursor == 6) startDebugMode();
         else if (m_menuCursor == 7) {
 #if QT_CONFIG(process)
+            if (m_touchUI) { sfx(SND_UI_BACK, 0.5f); return; }       // phones: needs the desktop webcam helper
             startCvMode();
 #else
             pushFeed("CV MODE RUNS ON THE DESKTOP VERSION", 2.5f);
@@ -2319,6 +2321,7 @@ void MainWindow::keyPressEvent(QKeyEvent *e)
 {
     int k = e->key();
     if (k == Qt::Key_Back) k = Qt::Key_Escape;                  // Android's back button: pause / back
+    if (m_touchEdit) { if (k == Qt::Key_Escape) closeTouchEditor(false); return; }   // layout editor: back = cancel
     m_keys.insert(k);
     if (m_screen == SCR_EDITOR) { editorKey(e); return; }
     if (m_screen == SCR_CAMPAIGN || m_screen == SCR_BRIEFING || m_screen == SCR_DEBRIEF) { if (!e->isAutoRepeat()) campaignKey(k); return; }
@@ -2638,6 +2641,7 @@ void MainWindow::focusOutEvent(QFocusEvent *) { m_keys.clear(); m_lmb = false; }
 
 void MainWindow::mousePressEvent(QMouseEvent *e)
 {
+    if (m_touchEdit) { touchEditPress(widgetToFrame(e->position())); return; }
     if (m_touchUI && touchLive()) { touchDown(-1, widgetToFrame(e->position())); return; }   // --touch on a desktop: the mouse is a finger
     if (m_screen == SCR_PLAYING && m_gs.gameOver) {                 // the game-over panel's lines are buttons too
         QPointF f = widgetToFrame(e->position());
@@ -2692,6 +2696,7 @@ void MainWindow::mousePressEvent(QMouseEvent *e)
                     return;
                 }
                 if (r.id == 51) {
+                    if (m_touchUI) { openTouchEditor(false); return; }     // phones: the layout editor, not key bindings
                     m_settingsTab = 1;
                     sfx(SND_UI_MOVE, 0.4f);
                     return;
@@ -2699,6 +2704,7 @@ void MainWindow::mousePressEvent(QMouseEvent *e)
                 if (m_settingsTab == 0) {
                     m_settingsRow = r.id;
                     if (r.id == 9) {
+                        if (m_touchUI) { openTouchEditor(false); return; }
                         m_settingsTab = 1;
                         m_controlsRow = 0;
                         sfx(SND_UI_SELECT, 0.5f);
@@ -2811,10 +2817,14 @@ void MainWindow::mousePressEvent(QMouseEvent *e)
         for (int i = 0; i < 5; i++) {
             int oy = y + 68 + i * 44;
             if (f.x() >= x + 40 && f.x() < x + w - 40 && f.y() >= oy && f.y() < oy + 36) {
-                if (i == 0) { m_paused = false; sfx(SND_UI_SELECT, 0.6f); }
-                else if (i == 1) { openSettings(SCR_PLAYING); }
-                else if (i == 2) { m_screen = SCR_MENU; m_paused = false; m_menuCursor = 0; sfx(SND_UI_SELECT, 0.6f); }
-                else if (i == 3 || i == 4) { QApplication::quit(); }
+                // phones: RESUME, SETTINGS, EDIT CONTROLS, MAIN MENU, EXIT GAME
+                int act = m_touchUI ? (i == 2 ? 5 : i == 3 ? 2 : i == 4 ? 3 : i) : i;
+                auto key = [&](int k) { QKeyEvent kd(QEvent::KeyPress, k, Qt::NoModifier); keyPressEvent(&kd); m_keys.erase(k); };
+                if (act == 0) { m_paused = false; sfx(SND_UI_SELECT, 0.6f); }
+                else if (act == 1) { openSettings(SCR_PLAYING); }
+                else if (act == 2) { key(Qt::Key_M); sfx(SND_UI_SELECT, 0.6f); }
+                else if (act == 5) { openTouchEditor(true); }
+                else { QApplication::quit(); }
                 return;
             }
         }
@@ -2860,6 +2870,7 @@ void MainWindow::mousePressEvent(QMouseEvent *e)
 }
 void MainWindow::mouseReleaseEvent(QMouseEvent *e)
 {
+    if (m_touchEdit) return;
     if (m_touchUI && m_touches.count(-1)) { touchUp(-1); return; }
     if (e->button() == Qt::LeftButton) { m_lmb = false; releaseTrigger(); }
     if (e->button() == Qt::RightButton) m_gs.player.adsMode = false;
@@ -2867,6 +2878,7 @@ void MainWindow::mouseReleaseEvent(QMouseEvent *e)
 void MainWindow::mouseMoveEvent(QMouseEvent *e)
 {
     m_mouseWidget = e->position();
+    if (m_touchEdit) { if (e->buttons() & Qt::LeftButton) touchEditDrag(widgetToFrame(e->position())); return; }
     if (m_touchUI) {                                             // no captured pointer to steer with
         if (m_touches.count(-1)) touchMove(-1, widgetToFrame(e->position()));
         if (m_screen == SCR_PLAYING && touchLive()) return;
@@ -3014,17 +3026,29 @@ void MainWindow::paintEvent(QPaintEvent *)
 
 const QImage &MainWindow::composeDisplay(int ww, int wh)
 {
-    if (m_display.width() != ww || m_display.height() != wh) m_display = QImage(ww, wh, QImage::Format_ARGB32);
-    QRect vp = frameViewport(ww, wh);                            // a phone: the 4:3 frame between black bars
+    bool fresh = false;
+    if (m_display.width() != ww || m_display.height() != wh) { m_display = QImage(ww, wh, QImage::Format_ARGB32); fresh = true; }
+    QRect vp = frameViewport(ww, wh);                            // a phone: the frame between black bars
     if (vp.width() != ww || vp.height() != wh) {
-        m_display.fill(0xFF000000);
+        if (fresh) m_display.fill(0xFF000000);                   // the bars never change: paint them once
         uint32_t *full = reinterpret_cast<uint32_t *>(m_display.bits());
         const int vw = vp.width(), vh = vp.height();
-        for (int y = 0; y < vh; y++) {
-            const uint32_t *srow = m_pixels + std::min(H - 1, y * H / vh) * W;
-            uint32_t *drow = full + size_t(vp.y() + y) * ww + vp.x();
-            for (int x = 0; x < vw; x++) drow[x] = srow[std::min(W - 1, x * W / vw)];
-        }
+        static std::vector<int> colSrc;                          // output column -> framebuffer column
+        if (int(colSrc.size()) != vw) { colSrc.resize(size_t(vw)); }
+        for (int x = 0; x < vw; x++) colSrc[size_t(x)] = std::min(W - 1, x * W / vw);
+        // a phone shows ~2.6 million pixels: rows in parallel, and a row that repeats the
+        // framebuffer row above it (the frame is enlarged ~1.8x) is a plain copy of it
+        parallelColumns((vh + 31) / 32, [&](int chunk) {
+            int y0 = chunk * 32, y1 = std::min(vh, y0 + 32), lastSrc = -1;
+            for (int y = y0; y < y1; y++) {
+                int sy = std::min(H - 1, y * H / vh);
+                uint32_t *drow = full + size_t(vp.y() + y) * ww + vp.x();
+                if (sy == lastSrc) { std::memcpy(drow, drow - ww, size_t(vw) * 4); continue; }
+                const uint32_t *srow = m_pixels + size_t(sy) * W;
+                for (int x = 0; x < vw; x++) drow[x] = srow[colSrc[size_t(x)]];
+                lastSrc = sy;
+            }
+        }, 1);
         return m_display;
     }
     uint32_t *dst = reinterpret_cast<uint32_t *>(m_display.bits());
@@ -3074,10 +3098,61 @@ const QImage &MainWindow::composeDisplay(int ww, int wh)
 //  Snapshot mode (developer aid): fps_game --snapshot <dir>
 //  Renders scripted scenes to PNG and writes a small test log.
 // ─────────────────────────────────────────────────────────────────────────────
+// The app icon is a frame of the game itself (tools/make_app_icon.py runs this):
+// one of our 3D soldiers seen from behind, close up, against Emberforge's burning
+// evening sky, with a RASTER badge in the game's pixel font. No HUD. Saved as the
+// full frame; the script cuts the icon squares from its middle 600 x 600.
+bool MainWindow::renderAppIcon(const QString &path, float yaw, float pitch)
+{
+    m_testMode = true;
+    m_timer.stop();
+    m_volume = 0; if (m_snd) m_snd->setMasterVolume(0.f);              // silent: nobody is playing
+    m_mapChoice = 0; m_charChoice = 0; m_difficulty = 1; m_squadSize = 0;
+    m_campaignRun = false; m_gameMode = MODE_FREEPLAY;
+    initGame(); m_screen = SCR_PLAYING;
+    for (Enemy &e : m_gs.enemies) { e.alive = false; e.corpseFade = 0.f; }   // nobody else in the shot
+    m_gs.actors.clear();
+    setEnvironment(17.0f, WX_NONE);                                         // late afternoon: the sky turns orange
+    m_dayCycle = false;
+    Player &pl = m_gs.player;
+    pl.posX = m_parsed[0].camX; pl.posY = m_parsed[0].camY;
+    pl.dirX = std::cos(yaw); pl.dirY = std::sin(yaw);
+    pl.planeX = -pl.dirY * m_planeLen; pl.planeY = pl.dirX * m_planeLen;
+    pl.footZ = floorH(pl.posX, pl.posY); pl.velZ = 0; pl.onGround = true;
+    pl.hp = 9999; m_tpp = false;
+    for (int i = 0; i < 30; i++) { m_pitch = pitch; advance(1.f / 60.f); }
+    // the soldier: just ahead of the camera, a little to the right, facing the same way (his back to us)
+    Actor a; a.id = 1; a.team = 1; a.curWeapon = WPN_RIFLE; a.hp = 100;      // olive camouflage
+    const float turn = 0.45f;                                               // three-quarter back view
+    a.dirX = std::cos(yaw + turn); a.dirY = std::sin(yaw + turn); a.velX = a.velY = 0.f; a.walkPhase = 0.f;
+    for (float d = 0.75f; d < 3.f; d += 0.1f) {                            // close: helmet and shoulders fill the icon
+        a.posX = pl.posX + pl.dirX * d + pl.dirY * 0.07f; a.posY = pl.posY + pl.dirY * d - pl.dirX * 0.07f;
+        if (posValid(a.posX, a.posY, 0.3f)) break;
+    }
+    a.footZ = floorH(a.posX, a.posY);
+    m_gs.actors.push_back(a);
+    pl.footZ -= 0.05f;                                                      // camera just below his eye line: looking up at him
+    m_pitch = pitch;
+    m_text.clear();
+    computeView();
+    renderTerrain(); renderSky(); renderActors3D(); renderSprites(); renderParticles();
+    renderWorldFX(); renderLensFlare(); renderPostFX();
+    // the badge: a framed plate low in the middle, like a game's logo on its box art
+    const int bw = 150, bh = 46, bx = W / 2 - bw / 2, by = H / 2 + 128;
+    m_cv.blendRect(bx, by, bw, bh, rs::withAlpha(0xFF0B0E12, 215));
+    m_cv.rectOutline(bx, by, bw, bh, 0xFFF2F2F2, 3);
+    m_cv.fillRect(bx, by + bh - 6, bw, 3, 0xFFFFB43C);
+    text(bx, by + 3, bw, 30, Qt::AlignCenter, "RASTER", QColor(255, 255, 255), 24, 900);
+    text(bx, by + 29, bw, 10, Qt::AlignCenter, "F P S", QColor(255, 180, 60), 8, 900, false);
+    flushText();
+    return m_buf.save(path);
+}
+
 bool MainWindow::snapshot(const QString &dir)
 {
     m_testMode = true;
     m_timer.stop();
+    m_volume = 0; if (m_snd) m_snd->setMasterVolume(0.f);              // the automated run is silent (never saved)
     QDir().mkpath(dir);
     QFile logf(dir + "/log.txt");
     if (!logf.open(QIODevice::WriteOnly)) return false;
@@ -3596,7 +3671,32 @@ bool MainWindow::snapshot(const QString &dir)
         log(QString("touch controls: stick forward 1 s -> walked %1 (expect > 1), joystick shown %2, look drag -> turned %3 rad, "
                     "fire button -> shots %4, grenade held -> cooking %5, released -> grenades %6 -> %7, pause button -> paused %8")
             .arg(walked, 0, 'f', 2).arg(stickShown).arg(turned, 0, 'f', 2).arg(fired).arg(cooking).arg(gren0).arg(gren1).arg(paused));
+        render(); save("99_touch_pause");                              // no key badges on a phone
+        // layout editor: select FIRE, drag it, make it bigger; CANCEL puts everything back
+        openTouchEditor(true);
+        touchEditPress(QPointF(W - 92, 404));
+        int sel = m_tbSel;
+        touchEditDrag(QPointF(W - 160, 330));
+        touchEditPress(QPointF(W / 2 - 150, 60));                      // SIZE +
+        render(); save("99_touch_editor");
+        closeTouchEditor(false);
+        log(QString("touch editor: tapped FIRE -> selected %1 (expect 0), editor closed %2").arg(sel).arg(!m_touchEdit));
         m_paused = false; touchReset();
+        // context button: next to a door it is OPEN with a door icon, and tapping it opens the door
+        start(0);
+        m_touchUI = true; m_freeAim = false;
+        place(20.5f, 17.3f, 1.5708f);
+        run(5);
+        int ctx = touchContext();
+        render(); save("99_touch_door_button");
+        int doorsMoving0 = 0, doorsMoving1 = 0;
+        for (int y = 0; y < m_mapH; y++) for (int x = 0; x < m_mapW; x++) doorsMoving0 += m_doorMoving[y][x];
+        touchDown(6, QPointF(W - 272, 370)); touchUp(6);
+        for (int y = 0; y < m_mapH; y++) for (int x = 0; x < m_mapW; x++) doorsMoving1 += m_doorMoving[y][x];
+        log(QString("touch context: near a door -> context %1 (expect 1 = OPEN), tap -> doors opening %2 -> %3").arg(ctx).arg(doorsMoving0).arg(doorsMoving1));
+        m_screen = SCR_MENU; run(2); save("99_touch_menu");                 // no field manual on a phone
+        m_screen = SCR_SETTINGS; m_settingsTab = 0; m_settingsRow = 4; run(2); save("99_touch_settings");
+        m_screen = SCR_PLAYING;
         m_touchUI = wasTouch;
     }
 

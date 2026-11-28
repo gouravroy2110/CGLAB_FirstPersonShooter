@@ -35,6 +35,7 @@ public:
     ~MainWindow() override;
     // Dev aid: render a scripted set of scenes to PNG files and return.
     bool snapshot(const QString &dir);
+    bool renderAppIcon(const QString &path, float yaw, float pitch);   // the app icon, rendered by the game
     // Open the sound device (skipped in snapshot/test mode)
     void enableAudio();
     // Player options (QSettings); not loaded in snapshot mode so tests use defaults
@@ -499,6 +500,22 @@ private:
     void touchReset();
     bool touchAction(KeyAction act) const;
     void renderTouchControls();
+    bool     m_touchUse = false;                           // the context button (OPEN / SWAP / HOLD ...) is held
+    int      touchContext() const;                         // what the context button does right now (0 = nothing near)
+    void     drawTouchButton(int b, int cx, int cy, int r, bool on, int ctx);
+    // the layout editor: drag the buttons, resize them, save (kept in QSettings)
+    bool     m_touchEdit = false, m_touchEditFromPause = false;
+    int      m_tbSel = -1;
+    QPointF  m_tbGrab;                                     // finger offset from the dragged button's centre
+    void     loadTouchLayout();
+    void     saveTouchLayout() const;
+    void     openTouchEditor(bool fromPause);
+    void     closeTouchEditor(bool save);
+    void     renderTouchEditor();
+    void     touchEditPress(QPointF f);
+    void     touchEditDrag(QPointF f);
+    // phones: lighter rendering (no model edge smoothing, detailed soldier materials only up close)
+    bool     m_fastGfx = false;
     QRect frameViewport(int ww, int wh) const;
     bool event(QEvent *e) override;
 

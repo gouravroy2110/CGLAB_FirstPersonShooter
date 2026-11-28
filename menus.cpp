@@ -119,6 +119,8 @@ void MainWindow::loadSettings()
     m_crossColor = clampi(s.value("crosshair", 0).toInt(), 0, 3);
     m_showFps    = s.value("showFps", true).toBool();
     m_radioVoice = s.value("radioVoice", true).toBool();
+    m_fastGfx    = s.value("fastGfx", m_touchUI).toBool();          // phones start on the lighter graphics
+    if (m_touchUI) loadTouchLayout();
 
     static const char *const ACTION_SLUGS[ACT_COUNT] = {
         "move_fwd", "move_back", "move_left", "move_right", "jump", "sprint",
@@ -169,6 +171,7 @@ void MainWindow::saveSettings() const
     s.setValue("crosshair", m_crossColor);
     s.setValue("showFps", m_showFps);
     s.setValue("radioVoice", m_radioVoice);
+    s.setValue("fastGfx", m_fastGfx);
     s.setValue("keybind_v2", true);
 
     static const char *const ACTION_SLUGS[ACT_COUNT] = {
@@ -203,12 +206,13 @@ void MainWindow::changeSetting(int row, int dir)
     case 1: m_fovDeg = clampi(m_fovDeg + 3 * dir, 55, 100); break;
     case 2: m_volume = clampi(m_volume + 5 * dir, 0, 100); break;
     case 3: m_tpp = !m_tpp; break;
-    case 4: m_freeAim = !m_freeAim; break;
+    case 4: if (m_touchUI) m_fastGfx = !m_fastGfx; else m_freeAim = !m_freeAim; break;   // phones have no free aim: graphics instead
     case 5: m_squadSize = (m_squadSize + dir + 4) % 4; break;
     case 6: m_crossColor = (m_crossColor + dir + 4) % 4; break;
     case 7: m_showFps = !m_showFps; break;
     case 8: m_radioVoice = !m_radioVoice; if (!m_radioVoice && m_snd) m_snd->stopClips(); break;
     case 9:
+        if (m_touchUI) { openTouchEditor(false); return; }      // phones: move the on-screen buttons
         m_settingsTab = 1;
         m_controlsRow = 0;
         sfx(SND_UI_SELECT, 0.5f);
@@ -216,7 +220,7 @@ void MainWindow::changeSetting(int row, int dir)
     case 10:
         if (dir != 0) {
             m_mouseSens = 1.f; m_fovDeg = 67; m_volume = 80; m_tpp = false;
-            m_freeAim = false; m_squadSize = 0; m_crossColor = 0; m_showFps = true; m_radioVoice = true;
+            m_freeAim = false; m_squadSize = 0; m_crossColor = 0; m_showFps = true; m_radioVoice = true; m_fastGfx = m_touchUI;
             sfx(SND_UPGRADE, 0.6f);
         }
         break;
@@ -253,7 +257,7 @@ void MainWindow::renderSettings()
     m_cv.blendRect(tab1X, tabY, tab1W, tabH, withAlpha(t1Sel ? UI_AMBER : 0xFFFFFFFF, t1Sel ? 70 : (hoverTab1 ? 30 : 15)));
     if (t1Sel) m_cv.fillRect(tab1X, tabY + tabH - 3, tab1W, 3, UI_AMBER);
     m_cv.rectOutline(tab1X, tabY, tab1W, tabH, withAlpha(t1Sel ? UI_AMBER : 0xFFFFFFFF, t1Sel ? 180 : 40));
-    text(tab1X, tabY, tab1W, tabH, Qt::AlignCenter, "2  CONTROLS", t1Sel ? QColor(255, 255, 255) : QColor(170, 175, 180), 12, 800, false);
+    text(tab1X, tabY, tab1W, tabH, Qt::AlignCenter, m_touchUI ? "2  TOUCH LAYOUT" : "2  CONTROLS", t1Sel ? QColor(255, 255, 255) : QColor(170, 175, 180), 12, 800, false);
 
     if (m_settingsTab == 0) {
         const int x = 60, w = W - 120, y0 = 98, rh = 34, sp = 38;
@@ -271,6 +275,12 @@ void MainWindow::renderSettings()
             {"CONFIGURE CONTROLS", "ENTER / CLICK ->", -1.f, "Customize keyboard bindings for movement, combat, and actions"},
             {"RESET GENERAL DEFAULTS", "ENTER / CLICK", -1.f, "Restore default sensitivity, volume, and options"},
         };
+        if (m_touchUI) {                                       // phones: finger words, and their own two options
+            rows[0] = {"LOOK SENSITIVITY", rows[0].value, rows[0].bar, "How fast a drag on the right turns the view"};
+            rows[4] = {"GRAPHICS", m_fastGfx ? "PHONE (FAST)" : "FULL DETAIL", -1.f, m_fastGfx ? "Higher frame rate: lighter soldier detail, no edge smoothing" : "Every effect on: best on fast phones and tablets"};
+            rows[9] = {"EDIT TOUCH LAYOUT", "TAP ->", -1.f, "Move and resize the on-screen buttons"};
+            rows[10] = {"RESET GENERAL DEFAULTS", "TAP", -1.f, "Restore default sensitivity, volume, and options"};
+        }
         for (int i = 0; i < 11; i++) {
             int y = y0 + i * sp;
             bool sel = m_settingsRow == i;

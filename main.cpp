@@ -71,6 +71,12 @@ int main(int argc, char *argv[])
     // Developer aid: "fps_game --snapshot <dir>" renders scripted scenes to PNGs
     int si = args.indexOf("--snapshot");
     if (si >= 0 && si + 1 < args.size()) return win.snapshot(args[si + 1]) ? 0 : 1;
+    // "fps_game --app-icon <png> [yaw pitch]": the frame tools/make_app_icon.py turns into the app icon
+    int ai = args.indexOf("--app-icon");
+    if (ai >= 0 && ai + 1 < args.size()) {
+        float yaw = ai + 2 < args.size() ? args[ai + 2].toFloat() : 0.f, pitch = ai + 3 < args.size() ? args[ai + 3].toFloat() : 0.f;
+        return win.renderAppIcon(args[ai + 1], yaw, pitch) ? 0 : 1;
+    }
 
     // Custom player name
     int ni = args.indexOf("--name");

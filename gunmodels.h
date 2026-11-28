@@ -19,6 +19,7 @@ enum GunPartFlag : uint8_t {
     GP_NORIM  = 8,   // recessed detail: no specular rim
     GP_GLOW   = 16,  // emissive (energy cells, coils): drawn at full brightness
     GP_HAMMER = 32,  // revolver hammer: falls on the shot, cocks back
+    GP_SCOPE  = 64,  // the model's built-in scope: the first-person gun shows its fitted optic instead
 };
 
 struct GunPart { int n; float pts[12]; uint32_t col; uint8_t flags; };
@@ -52,13 +53,13 @@ static const GunPart RIFLE_PARTS[] = {
     {4,{78,3, 93,3, 93,0, 78,0},             0xFF2B2C2F, 0},          // barrel
     {4,{73,11, 76,11, 76,16, 73,15},         0xFF2A2B2E, 0},          // front sight post
     {4,{93,4, 100,4, 100,-1, 93,-1},         0xFF1D1E20, 0},          // muzzle brake
-    {4,{33,11, 37,11, 37,14, 33,14},         0xFF1A1B1D, 0},          // scope mount
-    {4,{52,11, 56,11, 56,14, 52,14},         0xFF1A1B1D, 0},          // scope mount
-    {4,{26,21, 33,20, 33,13, 26,12},         0xFF1E1F22, 0},          // eyepiece
-    {4,{33,19, 60,19, 60,14, 33,14},         0xFF25262A, 0},          // scope tube
-    {4,{43,22, 48,22, 48,19, 43,19},         0xFF2A2B2E, 0},          // elevation turret
-    {4,{60,19, 66,22, 66,11, 60,14},         0xFF202124, 0},          // objective bell
-    {4,{65,21, 67,21, 67,12, 65,12},         0xFF6FB0DA, GP_GLASS},   // objective lens
+    {4,{33,11, 37,11, 37,14, 33,14},         0xFF1A1B1D, GP_SCOPE},   // scope mount
+    {4,{52,11, 56,11, 56,14, 52,14},         0xFF1A1B1D, GP_SCOPE},   // scope mount
+    {4,{26,21, 33,20, 33,13, 26,12},         0xFF1E1F22, GP_SCOPE},   // eyepiece
+    {4,{33,19, 60,19, 60,14, 33,14},         0xFF25262A, GP_SCOPE},   // scope tube
+    {4,{43,22, 48,22, 48,19, 43,19},         0xFF2A2B2E, GP_SCOPE},   // elevation turret
+    {4,{60,19, 66,22, 66,11, 60,14},         0xFF202124, GP_SCOPE},   // objective bell
+    {4,{65,21, 67,21, 67,12, 65,12},         0xFF6FB0DA, GP_GLASS | GP_SCOPE},   // objective lens
 };
 static const GunPart RIFLE_HANDS[] = {
     {6,{55,-2, 70,-2, 72,-8, 68,-15, 58,-15, 54,-8}, GLOVE, 0},         // support palm

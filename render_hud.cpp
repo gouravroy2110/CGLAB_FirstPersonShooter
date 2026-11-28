@@ -73,6 +73,7 @@ void MainWindow::flushText()
 void MainWindow::render()
 {
     m_text.clear();
+    if (m_touchEdit) { m_menuRects.clear(); renderMenuBackdrop(); renderTouchEditor(); flushText(); return; }   // phones: moving the buttons
     if (m_screen == SCR_EDITOR) { m_menuRects.clear(); renderEditor(); flushText(); return; }
     if (m_screen != SCR_PLAYING) {
         m_menuRects.clear();
@@ -265,12 +266,14 @@ void MainWindow::renderHUD()
     int cwp = std::max(0, pl.curWeapon);
     int mag = pl.mag[cwp], res = pl.reserve[cwp];
     int maxMag = effectiveMagSize(cwp);
+    // "[E]  " on the keyboard; phones have the button (with its own label) instead of a key
+    auto keyTag = [&](KeyAction a) { return m_touchUI ? QString() : QString("[%1]  ").arg(keyName(m_keyBinds[a])); };
     if (pl.curWeapon >= 0 && usesAmmo(pl.curWeapon) && pl.reloadTimer <= 0 && pl.switchTimer <= 0 && !m_gs.gameOver) {
         if (mag == 0 && res == 0) text(ax - 100, ay + 34, 200, 20, Qt::AlignCenter, "NO AMMO", QColor(255, 70, 60), 14, 800);
-        else if (mag <= maxMag / 4 && res > 0) text(ax - 100, ay + 34, 200, 20, Qt::AlignCenter, QString("[%1]  RELOAD").arg(keyName(m_keyBinds[ACT_RELOAD])), QColor(255, 190, 80, int(180 + 75 * std::sin(m_time * 8))), 13, 700);
-        else if (m_nearSecret) text(ax - 150, ay + 34, 300, 20, Qt::AlignCenter, QString("[%1]  INSPECT WALL").arg(keyName(m_keyBinds[ACT_INTERACT])), QColor(255, 215, 100, int(210 + 45 * std::sin(m_time * 9))), 14, 800);
+        else if (mag <= maxMag / 4 && res > 0) text(ax - 100, ay + 34, 200, 20, Qt::AlignCenter, keyTag(ACT_RELOAD) + "RELOAD", QColor(255, 190, 80, int(180 + 75 * std::sin(m_time * 8))), 13, 700);
+        else if (m_nearSecret) text(ax - 150, ay + 34, 300, 20, Qt::AlignCenter, keyTag(ACT_INTERACT) + "INSPECT WALL", QColor(255, 215, 100, int(210 + 45 * std::sin(m_time * 9))), 14, 800);
         else if (m_nearDoor) {
-            QString prompt = QString("[%1]  OPEN %2").arg(keyName(m_keyBinds[ACT_INTERACT])).arg((m_gameMode == MODE_MULTIPLAYER) ? "BLAST DOOR" : "DOOR");
+            QString prompt = keyTag(ACT_INTERACT) + QString("OPEN %1").arg((m_gameMode == MODE_MULTIPLAYER) ? "BLAST DOOR" : "DOOR");
             text(ax - 160, ay + 34, 320, 20, Qt::AlignCenter, prompt, (m_gameMode == MODE_MULTIPLAYER) ? QColor(255, 215, 60, int(200 + 55 * std::sin(m_time * 7))) : QColor(220, 220, 220, int(190 + 50 * std::sin(m_time * 6))), 13, 800);
         }
     }
@@ -661,14 +664,14 @@ void MainWindow::renderWeaponPanel()
     m_cv.ring(tx + 14, ty + 12, 5.f, 6.5f, withAlpha(0, 160));
     text(tx + 24, ty + 4, 78, 14, Qt::AlignLeft, QString("%1 x%2").arg(th.shortName).arg(pl.throwCount[pl.throwSel]),
          pl.throwCount[pl.throwSel] ? QColor(230, 230, 230) : QColor(110, 110, 110), 10, 800, false);
-    text(tx + 24, ty + 15, 78, 10, Qt::AlignLeft, "G THROW  T NEXT", QColor(130, 140, 150), 7, 600, false);
+    if (!m_touchUI) text(tx + 24, ty + 15, 78, 10, Qt::AlignLeft, "G THROW  T NEXT", QColor(130, 140, 150), 7, 600, false);
     const GadgetDef &gd = GADGETS[pl.gadget];
     float cdk = pl.gadgetCd > 0.f ? pl.gadgetCd / gd.cooldown : 0.f;
     m_cv.fillCircle(tx + 14, ty + 34, 6, cdk > 0.f ? rgb(70, 74, 80) : gd.color);
     if (cdk > 0.f) m_cv.arc(tx + 14, ty + 34, 6.f, 8.f, -1.5708f, -1.5708f + 6.2832f * (1.f - cdk), gd.color);
     text(tx + 24, ty + 26, 78, 14, Qt::AlignLeft, cdk > 0.f ? QString("%1 %2s").arg(gd.shortName).arg(int(std::ceil(pl.gadgetCd))) : QString("%1 READY").arg(gd.shortName),
          cdk > 0.f ? QColor(140, 140, 140) : qc(gd.color), 9, 800, false);
-    text(tx + 24, ty + 37, 78, 10, Qt::AlignLeft, "Z USE", QColor(130, 140, 150), 7, 600, false);
+    if (!m_touchUI) text(tx + 24, ty + 37, 78, 10, Qt::AlignLeft, "Z USE", QColor(130, 140, 150), 7, 600, false);
     // cooking: the predicted arc as projected dots (simulated with the same gravity)
     if (m_cooking && pl.throwSel != TH_MINE) {
         float vx, vy, vz; const_cast<MainWindow *>(this)->throwVelocity(vx, vy, vz);
@@ -1287,21 +1290,34 @@ void MainWindow::renderPauseMenu()
     panel(x, y, w, h, true, AMBER);
     text(x, y + 16, w, 40, Qt::AlignCenter, "PAUSED", QColor(255, 255, 255), 34, 900);
     struct Opt { const char *key, *label; uint32_t c; };
-    const Opt opts[5] = {
+    const Opt keyOpts[5] = {
         {"R", "RESUME", AMBER},
         {"O", "SETTINGS", AMBER},
         {"M", "MAIN MENU", 0xFFDDDDDD},
         {"Q", "QUIT TO DESKTOP", 0xFFDDDDDD},
         {"ESC", "FORCE QUIT", RED}
     };
+    const Opt touchOpts[5] = {                                       // phones: no keys, a layout editor instead of force quit
+        {"", "RESUME", AMBER},
+        {"", "SETTINGS", AMBER},
+        {"", "EDIT CONTROLS", AMBER},
+        {"", "MAIN MENU", 0xFFDDDDDD},
+        {"", "EXIT GAME", RED}
+    };
+    const Opt *opts = m_touchUI ? touchOpts : keyOpts;
     for (int i = 0; i < 5; i++) {
         int oy = y + 68 + i * 44;
         m_cv.blendRect(x + 40, oy, w - 80, 36, withAlpha(0xFFFFFFFF, i == 0 ? 22 : 10));
+        if (m_touchUI) {
+            m_cv.fillRect(x + 40, oy, 4, 36, opts[i].c);
+            text(x + 40, oy, w - 80, 36, Qt::AlignCenter, opts[i].label, QColor(235, 235, 235), 15, 700);
+            continue;
+        }
         m_cv.fillRect(x + 50, oy + 7, 44, 22, opts[i].c);
         text(x + 50, oy + 7, 44, 22, Qt::AlignCenter, opts[i].key, QColor(15, 15, 15), 12, 900, false);
         text(x + 108, oy, w - 150, 36, Qt::AlignLeft | Qt::AlignVCenter, opts[i].label, QColor(235, 235, 235), 15, 700);
     }
-    text(x, y + h - 28, w, 18, Qt::AlignCenter, "[O] Settings   [B] Free-aim   [V] Third-person", QColor(150, 150, 150), 11, 500);
+    if (!m_touchUI) text(x, y + h - 28, w, 18, Qt::AlignCenter, "[O] Settings   [B] Free-aim   [V] Third-person", QColor(150, 150, 150), 11, 500);
 }
 
 void MainWindow::renderGameOver()
@@ -1320,8 +1336,8 @@ void MainWindow::renderGameOver()
         text(cx, cy + 6, 128, 14, Qt::AlignCenter, st[i].k, QColor(160, 160, 160), 10, 700, false);
         text(cx, cy + 20, 128, 30, Qt::AlignCenter, st[i].v, QColor(255, 255, 255), 22, 800);
     }
-    text(x, y + 220, w, 24, Qt::AlignCenter, "[R]  REDEPLOY", QColor(255, 200, 100), 17, 800);
-    text(x, y + 250, w, 22, Qt::AlignCenter, "[M]  MAIN MENU          [Q]  QUIT", QColor(210, 210, 210), 14, 600);
+    text(x, y + 220, w, 24, Qt::AlignCenter, m_touchUI ? "REDEPLOY" : "[R]  REDEPLOY", QColor(255, 200, 100), 17, 800);
+    text(x, y + 250, w, 22, Qt::AlignCenter, m_touchUI ? "MAIN MENU               EXIT" : "[M]  MAIN MENU          [Q]  QUIT", QColor(210, 210, 210), 14, 600);
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -1388,7 +1404,7 @@ void MainWindow::menuFooter(const QString &hint)
     if (hover) m_cv.rectOutline(16, H - 28, 88, 22, withAlpha(0xFFFFFFFF, 80));
     text(16, H - 28, 88, 22, Qt::AlignCenter, "< BACK", hover ? QColor(255, 255, 255) : QColor(220, 220, 220), 12, 700, false);
     m_menuRects.push_back({16, H - 28, 88, 22, 10});
-    text(120, H - 30, W - 136, 26, Qt::AlignRight | Qt::AlignVCenter, hint, QColor(170, 170, 170), 12, 500, false);
+    if (!m_touchUI) text(120, H - 30, W - 136, 26, Qt::AlignRight | Qt::AlignVCenter, hint, QColor(170, 170, 170), 12, 500, false);   // key hints: keyboard only
 }
 
 void MainWindow::renderMenu()
@@ -1404,6 +1420,7 @@ void MainWindow::renderMenu()
 #else
     const char *cvLabel = "CV MODE (DESKTOP ONLY)";
 #endif
+    if (m_touchUI) cvLabel = "CV MODE (PC ONLY)";                     // the webcam helper can't run on a phone
     const char *opts[10] = { "CAMPAIGN", "FREE PLAY", "MULTIPLAYER", "ARSENAL", "MAP EDITOR", "SETTINGS", "FIRING RANGE", cvLabel, "STATS", "EXIT" };
     for (int i = 0; i < 10; i++) {
         bool sel = m_menuCursor == i;
@@ -1417,6 +1434,8 @@ void MainWindow::renderMenu()
         if (sel) text(x + w - 60, y, 50, h, Qt::AlignRight | Qt::AlignVCenter, ">", qc(AMBER), 18, 800, false);
     }
 
+
+    if (m_touchUI) return;                                            // phones: no keyboard card or key hints
 
     // Controls card
     const int cx = W - 300, cy = 226, cw = 270, ch = 312;

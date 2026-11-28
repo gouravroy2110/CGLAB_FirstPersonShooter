@@ -179,6 +179,7 @@ void MainWindow::renderViewModel()
     for (int i = 0; i < M.count; i++) {
         const GunPart &part = M.parts[i];
         if ((part.flags & GP_MAG) && magHidden) continue;
+        if (part.flags & GP_SCOPE) continue;                         // the fitted optic is drawn below instead
         float width = i < G3.count ? G3.partW[i] : 4.f;
         float hammer = (part.flags & GP_HAMMER) ? -3.5f * std::sin(m_actionT * 3.14159f) : 0.f;   // drop, then cock
         drawPart(part, width, (part.flags & GP_ACTION) ? actionU : hammer * 0.4f, (part.flags & GP_MAG) ? magH : hammer, false);
