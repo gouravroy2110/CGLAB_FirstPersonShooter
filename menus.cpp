@@ -125,6 +125,7 @@ void MainWindow::loadSettings()
     m_radioVoice = s.value("radioVoice", true).toBool();
     m_fastGfx    = s.value("fastGfx", m_touchUI).toBool();          // phones start on the lighter graphics
     if (m_touchUI) loadTouchLayout();
+    m_adaptiveAI = s.value("freeplay/adaptiveAI", false).toBool();
 
     static const char *const ACTION_SLUGS[ACT_COUNT] = {
         "move_fwd", "move_back", "move_left", "move_right", "jump", "sprint",
@@ -180,6 +181,7 @@ void MainWindow::saveSettings() const
     s.setValue("showFps", m_showFps);
     s.setValue("radioVoice", m_radioVoice);
     s.setValue("fastGfx", m_fastGfx);
+    s.setValue("freeplay/adaptiveAI", m_adaptiveAI);
     s.setValue("keybind_v2", true);
 
     static const char *const ACTION_SLUGS[ACT_COUNT] = {

@@ -38,7 +38,8 @@ SOURCES += \
     cvinput.cpp \
     cvcontrols.cpp \
     touch.cpp \
-    web.cpp
+    web.cpp \
+    rogue_ai.cpp
 
 HEADERS += \
     mainwindow.h \
@@ -60,7 +61,8 @@ HEADERS += \
     audio.h \
     multiplayer.h \
     cvinput.h \
-    web.h
+    web.h \
+    rogue_brain.h
 
 FORMS +=
 
