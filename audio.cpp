@@ -449,6 +449,13 @@ SoundEngine::~SoundEngine()
 
 bool SoundEngine::start()
 {
+#ifdef Q_OS_WASM
+    // Qt 6.11's browser backend builds its device list the first time someone asks, and
+    // building it clears the very list being asked for: asking for the default output
+    // first deadlocks the page. Listening for device changes builds it with no list locked.
+    auto *devices = new QMediaDevices(this);
+    connect(devices, &QMediaDevices::audioOutputsChanged, this, [] {});
+#endif
     QAudioDevice dev = QMediaDevices::defaultAudioOutput();
     if (dev.isNull()) return false;
     QAudioFormat fmt;

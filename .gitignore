@@ -64,3 +64,6 @@ tools/cv_hand_log.txt
 
 # written by qmake (fps_game.pro): the source folder for CV MODE
 raster_srcdir.h
+
+# Browser build output (tools/serve_web.py serves it)
+web_build/

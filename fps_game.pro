@@ -37,7 +37,8 @@ SOURCES += \
     commander.cpp \
     cvinput.cpp \
     cvcontrols.cpp \
-    touch.cpp
+    touch.cpp \
+    web.cpp
 
 HEADERS += \
     mainwindow.h \
@@ -58,7 +59,8 @@ HEADERS += \
     pixelfont.h \
     audio.h \
     multiplayer.h \
-    cvinput.h
+    cvinput.h \
+    web.h
 
 FORMS +=
 
@@ -88,6 +90,16 @@ ios {
     # The game only plays its own synthesised audio: link Apple's native media backend,
     # not the FFmpeg one (its FFmpeg libraries aren't part of a static iOS link)
     QTPLUGIN.multimedia = darwinmediaplugin
+}
+
+# Browser (Qt for WebAssembly, multithreaded): the render workers are web workers the page
+# starts before the game runs (main.cpp caps the thread pool below this); the frame buffers,
+# baked textures and voices want room up front rather than growing a shared heap mid-game
+wasm {
+    QT_WASM_PTHREAD_POOL_SIZE = 16
+    QT_WASM_INITIAL_MEMORY = 512MB
+    # WebAssembly SIMD (every current browser): the compiler packs pixel loops 4 lanes wide
+    QMAKE_CXXFLAGS += -msimd128
 }
 
 # Default rules for deployment

@@ -1,0 +1,62 @@
+# Builds the browser version (Qt for WebAssembly, multithreaded) on a GitHub Linux runner.
+# The result is a folder of static files (page, loader, .wasm). Browsers only give a page the
+# threads the renderer uses when it is served "cross-origin isolated": tools/serve_web.py does
+# that locally, and coi-serviceworker.js does it on hosts that can't set headers (GitHub Pages).
+name: Web build
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/campaign]
+    paths: ['.github/workflows/web.yml', 'fps_game.pro', 'web/**', '**.cpp', '**.h']
+
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      QT_VER: 6.11.1
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt for WebAssembly (multithreaded) and the desktop host tools
+        run: |
+          python3 -m pip install aqtinstall
+          python3 -m aqt list-qt all_os wasm --arch $QT_VER || true
+          python3 -m aqt install-qt all_os wasm $QT_VER wasm_multithread --autodesktop -m qtmultimedia -O "$HOME/Qt"
+          ls "$HOME/Qt/$QT_VER"
+
+      - name: Install the Emscripten version this Qt was built with
+        run: |
+          EMV=$(grep -h "QT_EMCC_VERSION" "$HOME/Qt/$QT_VER/wasm_multithread/mkspecs/qconfig.pri" | sed 's/.*= *//' | tr -d ' ')
+          echo "emscripten: $EMV"
+          test -n "$EMV"
+          git clone --depth 1 https://github.com/emscripten-core/emsdk.git "$HOME/emsdk"
+          "$HOME/emsdk/emsdk" install "$EMV"
+          "$HOME/emsdk/emsdk" activate "$EMV"
+
+      - name: Build
+        run: |
+          source "$HOME/emsdk/emsdk_env.sh"
+          mkdir build && cd build
+          "$HOME/Qt/$QT_VER/wasm_multithread/bin/qmake" ../fps_game.pro CONFIG+=release
+          make -j"$(nproc)"
+          ls -la
+
+      - name: Package the site
+        run: |
+          mkdir site
+          cp build/fps_game.js build/fps_game.wasm build/qtloader.js site/
+          # the name Qt gave the app's start function (in the page qmake generated)
+          ENTRY=$(grep -o "entryFunction: *window\.[A-Za-z0-9_]*" build/fps_game.html | sed 's/.*window\.//')
+          echo "entry: $ENTRY"
+          test -n "$ENTRY"
+          sed -e "s/@APPENTRY@/$ENTRY/" -e "s/@APPJS@/fps_game.js/" web/index.html > site/index.html
+          # gives the page threads on hosts that can't send COOP/COEP headers (MIT, gzuidhof/coi-serviceworker)
+          curl -fsSL https://cdn.jsdelivr.net/npm/coi-serviceworker@0.1.7/coi-serviceworker.min.js -o site/coi-serviceworker.js
+          touch site/.nojekyll
+          ls -lh site
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: RasterFPS-web
+          path: site

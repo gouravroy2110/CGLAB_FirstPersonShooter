@@ -36,6 +36,9 @@ public:
     // Dev aid: render a scripted set of scenes to PNG files and return.
     bool snapshot(const QString &dir);
     bool renderAppIcon(const QString &path, float yaw, float pitch);   // the app icon, rendered by the game
+    QString stageProfile(int reps);                              // ms per render stage, this view
+    void profileRun();                                           // --profile: times a few scenes, prints them
+    bool m_webPresented = false;                                 // the browser: frames go to a WebGL canvas
     // Open the sound device (skipped in snapshot/test mode)
     void enableAudio();
     // Player options (QSettings); not loaded in snapshot mode so tests use defaults

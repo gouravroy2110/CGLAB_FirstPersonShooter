@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Raster FPS</title>
+<!-- GitHub Pages and similar hosts can't send the headers that give a page threads:
+     this service worker adds them (the page reloads itself once the first time) -->
+<script src="coi-serviceworker.js"></script>
+<style>
+  :root { --bg: #0b0d10; --fg: #e8e2d4; --dim: #8a8577; --accent: #e0702a; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--fg); overflow: hidden;
+               font: 15px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
+  #screen { position: fixed; inset: 0; }
+  #cover { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center;
+           background: var(--bg); z-index: 10; padding: 16px; box-sizing: border-box; }
+  #card { max-width: 520px; width: 100%; text-align: center; }
+  h1 { margin: 0 0 4px; font-size: 34px; letter-spacing: 6px; color: var(--accent); }
+  .sub { color: var(--dim); margin: 0 0 22px; }
+  #bar { height: 6px; background: #22252b; border-radius: 3px; overflow: hidden; margin: 0 0 10px; }
+  #fill { height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+  #status { min-height: 1.5em; }
+  table { margin: 22px auto 0; border-collapse: collapse; text-align: left; color: var(--dim); }
+  td { padding: 2px 10px; } td:first-child { color: var(--fg); text-align: right; }
+  .err { color: #ff6b5b; }
+</style>
+</head>
+<body>
+<div id="screen"></div>
+<div id="cover"><div id="card">
+  <h1>RASTER FPS</h1>
+  <p class="sub">every pixel drawn on the CPU &middot; CG Lab</p>
+  <div id="bar"><div id="fill"></div></div>
+  <div id="status">Loading&hellip;</div>
+  <table>
+    <tr><td>Click</td><td>take the mouse (aim)</td></tr>
+    <tr><td>WASD</td><td>move &middot; Shift sprint &middot; Space jump</td></tr>
+    <tr><td>Mouse</td><td>left fire &middot; right aim down sights</td></tr>
+    <tr><td>R E G</td><td>reload &middot; use / open &middot; grenade</td></tr>
+    <tr><td>Esc</td><td>give the mouse back &middot; pause</td></tr>
+  </table>
+</div></div>
+
+<script src="qtloader.js"></script>
+<script src="@APPJS@"></script>
+<script>
+(async () => {
+  const status = document.getElementById('status');
+  const fill = document.getElementById('fill');
+  const cover = document.getElementById('cover');
+  const fail = (msg) => { status.className = 'err'; status.textContent = msg; fill.style.width = '0'; };
+
+  if (!window.crossOriginIsolated) {
+    // the service worker is still installing (first visit) - it reloads the page itself
+    if (!('serviceWorker' in navigator)) return fail('This browser cannot run the game (no threads for the renderer).');
+    status.textContent = 'Preparing the page…';
+    setTimeout(() => { if (!window.crossOriginIsolated) fail('Threads unavailable here: open the page over https (or run tools/serve_web.py) in Chrome, Edge or Firefox.'); }, 6000);
+    return;
+  }
+
+  // Progress: the .wasm is most of the download
+  const origFetch = window.fetch;
+  window.fetch = async (input, init) => {
+    const res = await origFetch(input, init);
+    const url = typeof input === 'string' ? input : input.url;
+    if (!url.endsWith('.wasm') || !res.body) return res;
+    const total = +res.headers.get('Content-Length') || 0;
+    let got = 0;
+    const reader = res.body.getReader();
+    const stream = new ReadableStream({
+      async pull(ctrl) {
+        const { done, value } = await reader.read();
+        if (done) {
+          fill.style.width = '100%';
+          status.textContent = 'Building the world… (the page pauses for a few seconds)';
+          ctrl.close(); return;
+        }
+        got += value.length;
+        if (total) { fill.style.width = Math.min(100, 100 * got / total).toFixed(1) + '%'; }
+        status.textContent = 'Downloading ' + (got / 1048576).toFixed(1) + (total ? ' / ' + (total / 1048576).toFixed(1) : '') + ' MB';
+        ctrl.enqueue(value);
+      }
+    });
+    return new Response(stream, { headers: res.headers, status: res.status, statusText: res.statusText });
+  };
+
+  try {
+    status.textContent = 'Downloading…';
+    await qtLoad({
+      // page?arg=--profile passes "--profile" to the game, like a command line
+      arguments: new URLSearchParams(location.search).getAll('arg'),
+      qt: {
+        entryFunction: window['@APPENTRY@'],
+        containerElements: [document.getElementById('screen')],
+        onLoaded: () => { fill.style.width = '100%'; cover.remove(); },
+        onExit: (e) => fail('The game stopped' + (e && e.text ? ': ' + e.text : '') + '. Reload the page to play again.'),
+      }
+    });
+  } catch (e) {
+    fail('Could not start the game: ' + e);
+  }
+})();
+</script>
+</body>
+</html>

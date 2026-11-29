@@ -21,7 +21,9 @@
 #include "radiolines.h"
 #include "raster3d.h"
 #include "parallel.h"
+#include "web.h"
 #include <QPainter>
+#include <QThreadPool>
 #include <QDir>
 #include <QKeySequence>
 #include <QFile>
@@ -30,6 +32,14 @@
 #include <algorithm>
 #include <cstdlib>
 #include <cstdio>
+
+// A browser page can't close itself: there EXIT and Q leave the game running
+static void quitApp()
+{
+#ifndef Q_OS_WASM
+    QApplication::quit();
+#endif
+}
 
 static inline float frand() { return float(rand()) / float(RAND_MAX); }
 static inline float frand(float a, float b) { return a + (b - a) * frand(); }
@@ -103,6 +113,7 @@ MainWindow::MainWindow(QWidget *parent)
     loadMapGeometry(m_mapChoice);
 
     connect(&m_timer, &QTimer::timeout, this, &MainWindow::tick);
+    m_timer.setTimerType(Qt::PreciseTimer);
     m_timer.start(16);
     m_clock.start();
 
@@ -162,6 +173,12 @@ uint32_t MainWindow::hazardColorAt(int cx, int cy) const
 // ─────────────────────────────────────────────────────────────────────────────
 void MainWindow::openMultiplayerLobby()
 {
+#ifdef Q_OS_WASM
+    pushFeed("MULTIPLAYER NEEDS THE PC OR PHONE APP", 3.f);       // a web page can't open game sockets
+    sfx(SND_UI_BACK, 0.5f);
+    m_gameMode = MODE_FREEPLAY;
+    return;
+#endif
     m_gameMode = MODE_MULTIPLAYER;
     m_campaignRun = false;
     m_screen = SCR_MULTIPLAYER_LOBBY;
@@ -706,8 +723,44 @@ void MainWindow::tick()
     bool captured = !m_touchUI && m_screen == SCR_PLAYING && !m_paused && !m_gs.gameOver && !m_gs.levelComplete && !m_showArmory && hasFocus();
     Qt::CursorShape want = captured ? Qt::BlankCursor : Qt::ArrowCursor;
     if (cursor().shape() != want) setCursor(want);
+#ifdef Q_OS_WASM
+    {   // the browser: pointer lock instead of re-centring the cursor
+        // (not tied to hasFocus(): a browser page's Qt window doesn't report focus like a desktop window)
+        bool look = !m_touchUI && m_screen == SCR_PLAYING && !m_paused && !m_gs.gameOver && !m_gs.levelComplete
+                    && !m_showArmory && !m_killcamActive;        web::setWantLock(look);
+        if (web::takeLockLost() && m_screen == SCR_PLAYING && !m_paused && !m_gs.gameOver) {
+            m_paused = true; m_gs.player.adsMode = false; m_lmb = false;     // Esc gave the pointer back
+        }
+        float mx, my;
+        web::takeMovement(mx, my);
+        if (look && (mx != 0.f || my != 0.f)) {
+            float toFb = float(W) / std::max(1, width());
+            applyAimDelta(mx * toFb, my * toFb);
+        }
+    }
+#endif
 
     render();
+#ifdef Q_OS_WASM
+    // The browser: the finished frame goes straight to a WebGL canvas (the final blit only)
+    static int glOk = -1;
+    if (!m_testMode && m_rasterZoom == 1) {
+        if (glOk < 0) glOk = web::presentInit() ? 1 : 0;
+        if (glOk) {
+            const qreal dpr = devicePixelRatioF();
+            const int dw = int(std::lround(width() * dpr)), dh = int(std::lround(height() * dpr));
+            QRect vp = frameViewport(dw, dh);
+            web::present(m_pixels, W, H, dw, dh, vp.x(), vp.y(), vp.width(), vp.height());
+            m_webPresented = true;
+            // pace to the 60 Hz screen: the next frame starts 16.6 ms after this one started,
+            // not 16 ms after this one ended (a browser timer also fires late on its own)
+            double spent = m_clock.elapsed() - now;
+            m_timer.start(std::max(0, int(16.0 - spent)));
+            return;
+        }
+    }
+    if (m_webPresented) { web::presentHide(); m_webPresented = false; }
+#endif
     QWidget::update();
 }
 
@@ -2268,7 +2321,7 @@ void MainWindow::menuConfirm()
 #endif
         }
         else if (m_menuCursor == 8) openStats();
-        else { saveStats(); QApplication::quit(); }
+        else { saveStats(); quitApp(); }
         break;
     case SCR_SETTINGS: changeSetting(m_settingsRow, 1); break;
     case SCR_ARSENAL: break;
@@ -2285,7 +2338,7 @@ void MainWindow::menuBack()
 {
     sfx(SND_UI_BACK, 0.6f);
     switch (m_screen) {
-    case SCR_MENU:        QApplication::quit(); break;
+    case SCR_MENU:        quitApp(); break;
     case SCR_CAMPAIGN:    m_screen = SCR_MENU; m_menuCursor = 0; break;
     case SCR_BRIEFING:    m_screen = SCR_CAMPAIGN; break;
     case SCR_DEBRIEF:     m_campaignRun = false; openCampaign(); break;
@@ -2626,12 +2679,15 @@ void MainWindow::keyPressEvent(QKeyEvent *e)
         if (k == Qt::Key_R) { m_paused = false; return; }
         if (k == Qt::Key_O || k == Qt::Key_P) { openSettings(SCR_PLAYING); return; }
         if (k == Qt::Key_M) { m_screen = SCR_MENU; m_paused = false; m_menuCursor = 0; m_campaignRun = false; m_envLocked = false; m_gameMode = MODE_FREEPLAY; if (m_net) m_net->disconnectSession(); return; }
-        if (k == Qt::Key_Q || k == Qt::Key_Escape) { QApplication::quit(); return; }
+#ifdef Q_OS_WASM
+        if (k == Qt::Key_Escape) { m_paused = false; return; }
+#endif
+        if (k == Qt::Key_Q || k == Qt::Key_Escape) { quitApp(); return; }
     }
     if (k == Qt::Key_Escape && !m_gs.gameOver) { m_paused = true; pl.adsMode = false; m_lmb = false; }
     if (k == Qt::Key_R && m_gs.gameOver) { m_paused = false; if (m_campaignRun) startMission(m_mission); else initGame(); }
     if (k == Qt::Key_Escape && m_gs.gameOver && m_campaignRun) { finishMission(false); return; }
-    if (k == Qt::Key_Q && m_gs.gameOver) QApplication::quit();
+    if (k == Qt::Key_Q && m_gs.gameOver) quitApp();
     if (k == Qt::Key_M && m_gs.gameOver) { m_screen = SCR_MENU; m_paused = false; m_menuCursor = 0; m_campaignRun = false; m_envLocked = false; m_gameMode = MODE_FREEPLAY; if (m_net) m_net->disconnectSession(); }
     if (k == Qt::Key_BracketLeft)  m_pixelScale = std::min(m_pixelScale * 2, 8);
     if (k == Qt::Key_BracketRight) m_pixelScale = std::max(m_pixelScale / 2, 1);
@@ -2824,7 +2880,7 @@ void MainWindow::mousePressEvent(QMouseEvent *e)
                 else if (act == 1) { openSettings(SCR_PLAYING); }
                 else if (act == 2) { key(Qt::Key_M); sfx(SND_UI_SELECT, 0.6f); }
                 else if (act == 5) { openTouchEditor(true); }
-                else { QApplication::quit(); }
+                else { quitApp(); }
                 return;
             }
         }
@@ -2909,6 +2965,9 @@ void MainWindow::mouseMoveEvent(QMouseEvent *e)
     }
     if (m_gs.levelComplete || m_showArmory) { if (m_gs.levelComplete) updateIntermissionHover(e->position()); return; }
     if (m_paused || m_gs.gameOver || !hasFocus()) return;
+#ifdef Q_OS_WASM
+    return;                                                      // pointer lock: tick() turns the view
+#endif
     QPoint c(width() / 2, height() / 2);
     float dx = float(e->position().x() - c.x()), dy = float(e->position().y() - c.y());
     if (std::fabs(dx) < 0.5f && std::fabs(dy) < 0.5f) return;
@@ -3012,6 +3071,7 @@ void MainWindow::enableTouchUI()
 
 void MainWindow::paintEvent(QPaintEvent *)
 {
+    if (m_webPresented) return;                                  // the browser's WebGL canvas shows the frame
     QPainter p(this);
     // Compose at the screen's real pixel size. On a phone the window measures ~2.6x fewer logical
     // pixels than the panel has; upscaling into that would first SHRINK the frame, dropping whole
@@ -3146,6 +3206,103 @@ bool MainWindow::renderAppIcon(const QString &path, float yaw, float pitch)
     text(bx, by + 29, bw, 10, Qt::AlignCenter, "F P S", QColor(255, 180, 60), 8, 900, false);
     flushText();
     return m_buf.save(path);
+}
+
+// Milliseconds per render stage for the current view (each stage run `reps` times)
+QString MainWindow::stageProfile(int reps)
+{
+    QStringList parts;
+    auto stage = [&](const char *name, auto fn) {
+        QElapsedTimer t2; t2.start();
+        for (int i = 0; i < reps; i++) fn();
+        parts << QString("%1 %2").arg(name).arg(t2.nsecsElapsed() / double(reps) / 1e6, 0, 'f', 2);
+    };
+    computeView();
+    stage("terrain", [&] { renderTerrain(); });
+    stage("sky", [&] { renderSky(); });
+    stage("actors3d", [&] { renderActors3D(); });
+    stage("sprites", [&] { renderSprites(); });
+    stage("particles", [&] { renderParticles(); });
+    stage("worldfx", [&] { renderWorldFX(); });
+    stage("pixelate", [&] { pixelate(); });
+    stage("bossfx", [&] { renderBossFX(); });
+    stage("missionworld", [&] { renderMissionWorld(); });
+    stage("tracers", [&] { renderTracers(); });
+    stage("weather", [&] { renderWeather(); });
+    stage("flashlight", [&] { renderFlashlight(); });
+    stage("lensflare", [&] { renderLensFlare(); });
+    stage("casings", [&] { renderCasings(); });
+    stage("reflex", [&] { renderReflexSight(); });
+    stage("screenflash", [&] { renderScreenFlash(); });
+    stage("radio", [&] { renderRadio(); flushText(); });
+    stage("viewmodel", [&] { renderViewModel(); });
+    stage("postfx", [&] { renderPostFX(); });
+    stage("hud", [&] { renderHUD(); flushText(); });
+    stage("advance", [&] { m_gs.player.hp = 9999; advance(1.f / 60.f); });
+    return parts.join(", ");
+}
+
+// --profile (the browser: ?arg=--profile): plays a few scenes for real and prints where the
+// frame time goes, so a build can be measured where it runs
+void MainWindow::profileRun()
+{
+    auto out = [](const QString &s) { std::fprintf(stderr, "%s\n", qPrintable(s)); std::fflush(stderr); };
+    auto start = [&](int map, float x, float y, float ang) {
+        m_mapChoice = map; m_charChoice = 0; m_difficulty = 1;
+        initGame(); m_screen = SCR_PLAYING; m_flyActive = false;
+        for (auto &e : m_gs.enemies) e.fireCooldown = 999.f;
+        Player &pl = m_gs.player;
+        if (x > 0) { pl.posX = x; pl.posY = y; }
+        pl.dirX = std::cos(ang); pl.dirY = std::sin(ang);
+        pl.planeX = -pl.dirY * m_planeLen; pl.planeY = pl.dirX * m_planeLen;
+        pl.footZ = floorH(pl.posX, pl.posY); pl.velZ = 0; pl.onGround = true; pl.hp = 9999;
+    };
+    out(QString("PROFILE frame %1x%2, window %3x%4 @%5, threads %6").arg(W).arg(H).arg(width()).arg(height())
+        .arg(devicePixelRatioF()).arg(QThreadPool::globalInstance()->maxThreadCount()));
+    struct Scene { const char *name; int map; float x, y, ang; };
+    const Scene scenes[] = { {"dune outpost", 1, -1, 0, 0.f}, {"ashen acid", 4, 16.5f, 29.5f, 0.f} };
+    for (const Scene &sc : scenes) {
+        for (int fast = 0; fast < 2; fast++) {
+            bool fast0 = m_fastGfx; m_fastGfx = fast;
+            start(sc.map, sc.x, sc.y, sc.ang);
+            for (int i = 0; i < 20; i++) { advance(1.f / 60.f); render(); }
+            QElapsedTimer t; t.start();
+            qint64 advNs = 0, renNs = 0, compNs = 0;
+            const qreal dpr = devicePixelRatioF();
+            const int dw = int(std::lround(width() * dpr)), dh = int(std::lround(height() * dpr));
+            for (int i = 0; i < 40; i++) {
+                QElapsedTimer a; a.start();
+                m_gs.player.hp = 9999; advance(1.f / 60.f);
+                advNs += a.nsecsElapsed(); a.restart();
+                render();
+                renNs += a.nsecsElapsed(); a.restart();
+                composeDisplay(dw, dh);
+                compNs += a.nsecsElapsed();
+            }
+            out(QString("PROFILE %1 %2: %3 ms/frame [advance %4, render %5, compose %6 at %7x%8]")
+                .arg(sc.name).arg(fast ? "FAST" : "FULL").arg(t.nsecsElapsed() / 40.0 / 1e6, 0, 'f', 2)
+                .arg(advNs / 40.0 / 1e6, 0, 'f', 2).arg(renNs / 40.0 / 1e6, 0, 'f', 2).arg(compNs / 40.0 / 1e6, 0, 'f', 2).arg(dw).arg(dh));
+            computeView();
+            out("PROFILE   stages: " + stageProfile(10));
+            m_fastGfx = fast0;
+        }
+    }
+    m_screen = SCR_MENU;
+#ifndef Q_OS_WASM
+    out("PROFILE done");
+    QApplication::quit();                                        // the desktop run is a measurement only
+#else
+    // then the real thing: the game loop running in the page, as a player gets it
+    start(1, -1, 0, 0.f);
+    auto *probe = new QTimer(this);
+    auto *left = new int(6);
+    connect(probe, &QTimer::timeout, this, [this, probe, left, out] {
+        m_gs.player.hp = 9999;
+        out(QString("PROFILE live: %1 fps (frame %2x%3)").arg(m_fps, 0, 'f', 1).arg(W).arg(H));
+        if (--*left == 0) { probe->stop(); out("PROFILE done"); delete left; }
+    });
+    probe->start(2000);
+#endif
 }
 
 bool MainWindow::snapshot(const QString &dir)
@@ -3286,33 +3443,7 @@ bool MainWindow::snapshot(const QString &dir)
         }
         QStringList parts;
         parts << QString("[loop: advance %1, render %2]").arg(advNs / 60.0 / 1e6, 0, 'f', 2).arg(renNs / 60.0 / 1e6, 0, 'f', 2);
-        auto stage = [&](const char *name, auto fn) {
-            QElapsedTimer t2; t2.start();
-            for (int i = 0; i < 30; i++) fn();
-            parts << QString("%1 %2").arg(name).arg(t2.nsecsElapsed() / 30.0 / 1e6, 0, 'f', 2);
-        };
-        computeView();
-        stage("terrain", [&] { renderTerrain(); });
-        stage("sky", [&] { renderSky(); });
-        stage("actors3d", [&] { renderActors3D(); });
-        stage("sprites", [&] { renderSprites(); });
-        stage("particles", [&] { renderParticles(); });
-        stage("worldfx", [&] { renderWorldFX(); });
-        stage("pixelate", [&] { pixelate(); });
-        stage("bossfx", [&] { renderBossFX(); });
-        stage("missionworld", [&] { renderMissionWorld(); });
-        stage("tracers", [&] { renderTracers(); });
-        stage("weather", [&] { renderWeather(); });
-        stage("flashlight", [&] { renderFlashlight(); });
-        stage("lensflare", [&] { renderLensFlare(); });
-        stage("casings", [&] { renderCasings(); });
-        stage("reflex", [&] { renderReflexSight(); });
-        stage("screenflash", [&] { renderScreenFlash(); });
-        stage("radio", [&] { renderRadio(); flushText(); });
-        stage("viewmodel", [&] { renderViewModel(); });
-        stage("postfx", [&] { renderPostFX(); });
-        stage("hud", [&] { renderHUD(); flushText(); });
-        stage("advance", [&] { m_gs.player.hp = 9999; advance(1.f / 60.f); });
+        parts << stageProfile(30);
         log(QString("ashen acid profile: %1 ms/frame; %2").arg(t.nsecsElapsed() / 60.0 / 1e6, 0, 'f', 2).arg(parts.join(", ")));
         m_fastGfx = fast0;
     }

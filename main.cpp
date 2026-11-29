@@ -7,6 +7,12 @@
 #endif
 #include "mainwindow.h"
 #include "multiplayer.h"
+#include "web.h"
+#include <QTimer>
+#ifdef Q_OS_WASM
+#include <QThreadPool>
+#include <QThread>
+#endif
 
 int main(int argc, char *argv[])
 {
@@ -34,6 +40,17 @@ int main(int argc, char *argv[])
         float aspect = float(std::max(sz.width(), sz.height())) / float(std::max(1, std::min(sz.width(), sz.height())));
         W = std::clamp(int(H * aspect * (1.f - 2.f * PHONE_SIDE_MARGIN) + 0.5f) & ~1, 800, W_MAX);
     }
+#endif
+#ifdef Q_OS_WASM
+    // The browser: the frame takes the page's shape. The render workers are web workers the
+    // page starts up front (QT_WASM_PTHREAD_POOL_SIZE in fps_game.pro); never ask for more than there are
+    if (QScreen *scr = QGuiApplication::primaryScreen()) {
+        QSize sz = scr->size();
+        float aspect = float(std::max(1, sz.width())) / float(std::max(1, sz.height()));
+        W = std::clamp(int(H * aspect + 0.5f) & ~1, 800, W_MAX);
+    }
+    QThreadPool::globalInstance()->setMaxThreadCount(std::clamp(QThread::idealThreadCount() - 1, 1, 15));
+    web::init();
 #endif
     int wi = args.indexOf("--width");
     if (wi >= 0 && wi + 1 < args.size()) W = std::clamp(args[wi + 1].toInt() & ~1, 800, W_MAX);
@@ -105,13 +122,15 @@ int main(int argc, char *argv[])
     }
 
     win.loadSettings();
-    win.enableAudio();
+    if (!args.contains("--profile")) win.enableAudio();          // the profiler runs silent
     win.setWindowTitle("Raster FPS  |  CG Lab  |  Sector War Multiplayer Active");
-#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS)
+#if defined(Q_OS_ANDROID) || defined(Q_OS_IOS) || defined(Q_OS_WASM)
     win.showFullScreen();
 #else
     win.show();
 #endif
+    // "--profile" (in the browser: page?arg=--profile): times a few scenes, prints the result
+    if (args.contains("--profile")) QTimer::singleShot(1500, &win, [&win] { win.profileRun(); });
 
     return app.exec();
 }
