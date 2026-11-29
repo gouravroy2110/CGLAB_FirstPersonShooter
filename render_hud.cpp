@@ -316,7 +316,7 @@ void MainWindow::renderHUD()
         text(0, H - 16, W, 14, Qt::AlignCenter, QString("PIXEL BLOCK %1x%1  ( [ ] to change )").arg(m_pixelScale), QColor(255, 200, 100, 200), 11, 600);
     if (m_gs.frameNum < 420 && m_gs.level == 1 && !scoped) {
         m_cv.blendRect(0, H - 20, W, 20, withAlpha(0, 150));
-        if (!m_touchUI) text(0, H - 19, W, 18, Qt::AlignCenter, "WASD move  LMB fire  RMB sights  R reload  1-4 weapons  SPACE jump  CTRL crouch  ALT+A/D lean  E use  ESC pause",
+        if (!m_touchUI) text(0, H - 19, W, 18, Qt::AlignCenter, QString("WASD move  LMB fire  RMB sights  R reload  1-4 weapons  SPACE jump  %1 crouch  ALT+A/D lean  E use  ESC pause").arg(keyName(m_keyBinds[ACT_CROUCH])),
              QColor(220, 220, 220, 220), 11, 500, false);
     }
 }
@@ -1447,11 +1447,12 @@ void MainWindow::renderMenu()
     QString statKey = keyName(m_keyBinds[ACT_WEAPON_STATS]);
     QByteArray statKeyBa = statKey.toLatin1();
     const char *statKeyC = statKeyBa.constData();
+    QByteArray crouchKeyBa = keyName(m_keyBinds[ACT_CROUCH]).toLatin1();
     const char *rows[][2] = { {"WASD", "Move"}, {"LMB / F", "Fire (hold: charge)"}, {"RMB / TAB", "Aim / scope"},
                               {"1 2 3 4", "Melee / sidearm / primaries"}, {"R", "Reload"}, {"Q", "Quick melee"}, {"G  /  T", "Throw (hold to cook) / cycle"},
                               {"Z", "Use gadget"}, {"E", "Door / pick up / swap gun"}, {"V  /  X", "1st-3rd person / shoulder"},
                               {"H", "Inspect weapon"}, {statKeyC, "Weapon stats (toggle)"}, {"SHIFT", "Sprint / hold breath"},
-                              {"CTRL", "Crouch (hold)"}, {"ALT + A / D", "Lean left / right"} };
+                              {crouchKeyBa.constData(), "Crouch (hold)"}, {"ALT + A / D", "Lean left / right"} };
     for (int i = 0; i < 15; i++) {
         int ry = cy + 28 + i * 18;
         m_cv.blendRect(cx + 16, ry + 1, 80, 16, withAlpha(0xFFFFFFFF, 20));

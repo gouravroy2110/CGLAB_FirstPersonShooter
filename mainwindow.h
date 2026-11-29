@@ -39,6 +39,7 @@ public:
     QString stageProfile(int reps);                              // ms per render stage, this view
     void profileRun();                                           // --profile: times a few scenes, prints them
     bool m_webPresented = false;                                 // the browser: frames go to a WebGL canvas
+    bool m_debugState = false;                                   // --debug-state: the page can read the player state (tests)
     // Open the sound device (skipped in snapshot/test mode)
     void enableAudio();
     // Player options (QSettings); not loaded in snapshot mode so tests use defaults

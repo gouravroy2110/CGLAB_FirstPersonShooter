@@ -20,7 +20,13 @@ void init();                          // once, at start-up: installs the page li
 void setWantLock(bool want);          // while true, a click on the game takes the pointer
 bool takeLockLost();                  // true once after the browser gave the pointer back (Esc)
 void takeMovement(float &dx, float &dy);   // mouse movement since the last call, CSS pixels
+int  takeButton();                    // next mouse button change while aiming: button*2 + pressed, or -1
+void clearButtons();
+void publishState(const char *json);   // tests: globalThis.rfState
 #else
+inline int  takeButton() { return -1; }
+inline void clearButtons() {}
+inline void publishState(const char *) {}
 inline bool presentInit() { return false; }
 inline void present(const uint32_t *, int, int, int, int, int, int, int, int) {}
 inline void presentHide() {}

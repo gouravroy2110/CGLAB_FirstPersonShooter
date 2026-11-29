@@ -130,6 +130,7 @@ int main(int argc, char *argv[])
     win.show();
 #endif
     // "--profile" (in the browser: page?arg=--profile): times a few scenes, prints the result
+    win.m_debugState = args.contains("--debug-state");
     if (args.contains("--profile")) QTimer::singleShot(1500, &win, [&win] { win.profileRun(); });
 
     return app.exec();

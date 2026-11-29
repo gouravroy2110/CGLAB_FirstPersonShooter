@@ -727,7 +727,8 @@ void MainWindow::tick()
     {   // the browser: pointer lock instead of re-centring the cursor
         // (not tied to hasFocus(): a browser page's Qt window doesn't report focus like a desktop window)
         bool look = !m_touchUI && m_screen == SCR_PLAYING && !m_paused && !m_gs.gameOver && !m_gs.levelComplete
-                    && !m_showArmory && !m_killcamActive;        web::setWantLock(look);
+                    && !m_showArmory && !m_killcamActive;
+        web::setWantLock(look);
         if (web::takeLockLost() && m_screen == SCR_PLAYING && !m_paused && !m_gs.gameOver) {
             m_paused = true; m_gs.player.adsMode = false; m_lmb = false;     // Esc gave the pointer back
         }
@@ -736,6 +737,34 @@ void MainWindow::tick()
         if (look && (mx != 0.f || my != 0.f)) {
             float toFb = float(W) / std::max(1, width());
             applyAimDelta(mx * toFb, my * toFb);
+        }
+        // mouse buttons while aiming come from the page (Qt can't take clicks on a locked pointer)
+        static Qt::MouseButtons heldBtns;
+        for (int b; (b = web::takeButton()) >= 0;) {
+            const int idx = b / 2;
+            const bool down = b & 1;
+            const Qt::MouseButton btn = idx == 0 ? Qt::LeftButton : idx == 2 ? Qt::RightButton : idx == 1 ? Qt::MiddleButton : Qt::NoButton;
+            if (btn == Qt::NoButton) continue;
+            if (down) heldBtns |= btn; else heldBtns &= ~btn;
+            const QPointF c(width() / 2.0, height() / 2.0);
+            QMouseEvent ev(down ? QEvent::MouseButtonPress : QEvent::MouseButtonRelease, c, mapToGlobal(c), btn, heldBtns, Qt::NoModifier);
+            if (down) mousePressEvent(&ev); else mouseReleaseEvent(&ev);
+        }
+        if (m_debugState) {                                      // tests read this from the page
+            const Player &p = m_gs.player;
+            int thr = 0; for (int t = 0; t < TH_COUNT; t++) thr += p.throwCount[t];
+            QByteArray js = QString("{\"screen\":%1,\"paused\":%2,\"weapon\":%3,\"mag\":%4,\"reserve\":%5,\"shots\":%6,"
+                                    "\"ads\":%7,\"adsT\":%8,\"reload\":%9,\"crouchT\":%10,\"leanT\":%11,\"footZ\":%12,"
+                                    "\"sprinting\":%13,\"tpp\":%14,\"shoulderT\":%15,\"flashlight\":%16,\"inspectT\":%17,"
+                                    "\"stats\":%18,\"armory\":%19,\"throwSel\":%20,\"throws\":%21,\"gadgetCd\":%22,"
+                                    "\"x\":%23,\"y\":%24,\"dirX\":%25,\"dirY\":%26,\"pitch\":%27,\"meleeT\":%28,\"cooking\":%29,\"look\":%30}")
+                .arg(int(m_screen)).arg(int(m_paused)).arg(p.curWeapon).arg(p.mag[p.curWeapon]).arg(p.reserve[p.curWeapon]).arg(m_gs.shotsFired)
+                .arg(int(p.adsMode)).arg(m_adsT, 0, 'f', 2).arg(p.reloadTimer, 0, 'f', 2).arg(m_crouchT, 0, 'f', 2).arg(m_leanT, 0, 'f', 2).arg(p.footZ, 0, 'f', 2)
+                .arg(int(p.sprinting)).arg(int(m_tpp)).arg(m_shoulderT, 0, 'f', 2).arg(int(m_flashlightOn)).arg(m_inspectT, 0, 'f', 2)
+                .arg(int(m_showWeaponStats)).arg(int(m_showArmory)).arg(p.throwSel).arg(thr).arg(p.gadgetCd, 0, 'f', 2)
+                .arg(p.posX, 0, 'f', 2).arg(p.posY, 0, 'f', 2).arg(p.dirX, 0, 'f', 3).arg(p.dirY, 0, 'f', 3).arg(m_pitch, 0, 'f', 3)
+                .arg(m_quickMeleeT, 0, 'f', 2).arg(int(m_cooking)).arg(int(look)).toUtf8();
+            web::publishState(js.constData());
         }
     }
 #endif
@@ -2652,7 +2681,7 @@ void MainWindow::keyPressEvent(QKeyEvent *e)
         if (k == m_keyBinds[ACT_GADGET]) useGadget();
         if (k == m_keyBinds[ACT_INSPECT] && !isMelee(pl.curWeapon) && pl.reloadTimer <= 0 && pl.switchTimer <= 0) { m_inspectT = 2.2f; sfx(SND_INSPECT, 0.6f); }
         if ((k == m_keyBinds[ACT_WEAPON_STATS] || k == Qt::Key_I) && !e->isAutoRepeat()) { m_showWeaponStats = !m_showWeaponStats; sfx(SND_UI_SELECT, 0.45f); return; }
-        if (k == Qt::Key_C) { m_pitch = 0.f; m_aimX = W / 2.f; m_aimY = H / 2.f; }
+        if (k == Qt::Key_C && m_keyBinds[ACT_CROUCH] != Qt::Key_C) { m_pitch = 0.f; m_aimX = W / 2.f; m_aimY = H / 2.f; }
         if (k == Qt::Key_K && m_cvMode) { resetCvState(); pushFeed("CV  -  HOLD STILL, MEASURING YOUR NEUTRAL POSE", 2.5f); }
         if (k == Qt::Key_B) { m_freeAim = !m_freeAim; m_aimX = W / 2.f; m_aimY = H / 2.f; pushFeed(m_freeAim ? "FREE AIM: ON" : "FREE AIM: OFF", 2.f); }
         if (k == m_keyBinds[ACT_CAMERA]) { m_tpp = !m_tpp; pushFeed(m_tpp ? "THIRD PERSON" : "FIRST PERSON", 1.5f); sfx(SND_UI_MOVE, 0.4f); }

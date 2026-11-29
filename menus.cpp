@@ -53,7 +53,11 @@ void MainWindow::initDefaultKeyBinds()
     m_keyBinds[ACT_SLOT2]       = Qt::Key_2;
     m_keyBinds[ACT_SLOT3]       = Qt::Key_3;
     m_keyBinds[ACT_SLOT4]       = Qt::Key_4;
+#ifdef Q_OS_WASM
+    m_keyBinds[ACT_CROUCH]      = Qt::Key_C;             // the browser: Ctrl+W would close the tab
+#else
     m_keyBinds[ACT_CROUCH]      = Qt::Key_Control;
+#endif
     m_keyBinds[ACT_LEAN]        = Qt::Key_Alt;
 }
 
@@ -155,6 +159,10 @@ void MainWindow::loadSettings()
         }
         saveSettings();
     }
+#ifdef Q_OS_WASM
+    // A browser closes the tab on Ctrl+W (crouch while walking) and no page may stop it
+    if (m_keyBinds[ACT_CROUCH] == Qt::Key_Control) m_keyBinds[ACT_CROUCH] = Qt::Key_C;
+#endif
     applySettings();
 }
 

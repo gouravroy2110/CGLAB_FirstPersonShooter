@@ -10,19 +10,9 @@
 // The page side: listeners that lock the pointer on a click and add up the mouse movement
 EM_JS(void, rf_init, (), {
     if (globalThis.rfInput) return;
-    const rf = globalThis.rfInput = { dx: 0, dy: 0, want: 0, lost: 0 };
-    // A click on the game while it wants the pointer: lock it to the element clicked
-    // (Qt's own window element). On the button's release, not its press: Qt captures the
-    // pointer on the press, and locking it underneath that breaks Qt's click handling.
-    // Pointer events as well as mouse ones: Qt cancels pointerdown, and after a cancelled
-    // pointerdown the browser doesn't send the matching mouse events.
-    const lock = (e) => {
-        if (!rf.want || document.pointerLockElement) return;
-        const el = (e.target && e.target.requestPointerLock) ? e.target : document.body;
-        try { const p = el.requestPointerLock(); if (p && p.catch) p.catch((err) => console.log('pointer lock:', err.name, err.message)); }
-        catch (err) { console.log('pointer lock:', err.name, err.message); }
-    };
-    document.addEventListener('click', lock, true);
+    const rf = globalThis.rfInput = { dx: 0, dy: 0, want: 0, lost: 0, btn: [] };
+    // Everything below listens on the window in the capture phase: before Qt's own handlers.
+
     // Mouse movement while the game is aiming. Without the lock (refused, or not clicked
     // yet) it still turns the view, only the cursor can run into the edge of the screen.
     // Both kinds of event come for the same motion in some browsers: count one kind.
@@ -33,8 +23,45 @@ EM_JS(void, rf_init, (), {
         if (e.type !== kind) return;
         rf.dx += e.movementX || 0; rf.dy += e.movementY || 0;
     };
-    document.addEventListener('pointermove', move, true);
-    document.addEventListener('mousemove', move, true);
+    window.addEventListener('pointermove', move, true);
+    window.addEventListener('mousemove', move, true);
+
+    // Mouse buttons while aiming (fire, sights) are read here, not by Qt: Qt captures the
+    // pointer on every press, which a locked pointer forbids, so its handler fails and the
+    // shot never arrives. The game takes them from rf.btn each frame (web::takeButton).
+    // Menus and the pause screen (rf.want = 0) keep Qt's normal mouse handling.
+    const held = new Set();                            // buttons whose press went to the game
+    const qtPointers = new Set();                      // pointer presses Qt saw (menu clicks)
+    window.addEventListener('pointerdown', (e) => {
+        if (e.pointerType === 'touch') return;
+        if (!rf.want) { qtPointers.add(e.pointerId); return; }
+        e.stopImmediatePropagation();                  // keep it from Qt; mousedown follows
+    }, true);
+    window.addEventListener('pointerup', (e) => {
+        if (e.pointerType === 'touch') return;
+        if (qtPointers.delete(e.pointerId)) return;    // Qt had the press: it gets the release
+        if (rf.want || held.size) e.stopImmediatePropagation();
+    }, true);
+    window.addEventListener('mousedown', (e) => {
+        if (!rf.want) return;
+        e.preventDefault();                            // no text selection, focus stays on the game
+        if (!held.has(e.button)) { held.add(e.button); rf.btn.push(e.button * 2 + 1); }
+    }, true);
+    window.addEventListener('mouseup', (e) => {
+        if (!held.delete(e.button)) return;
+        e.preventDefault();
+        rf.btn.push(e.button * 2);
+    }, true);
+    window.addEventListener('contextmenu', (e) => { if (rf.want || held.size) e.preventDefault(); }, true);
+
+    // A click on the game while it wants the pointer: lock it to the clicked element
+    const lock = (e) => {
+        if (!rf.want || document.pointerLockElement) return;
+        const el = (e.target && e.target.requestPointerLock) ? e.target : document.body;
+        try { const p = el.requestPointerLock(); if (p && p.catch) p.catch((err) => console.log('pointer lock:', err.name, err.message)); }
+        catch (err) { console.log('pointer lock:', err.name, err.message); }
+    };
+    window.addEventListener('click', lock, true);
     // Esc: the browser takes the pointer back, and the game pauses. A lock that ends within
     // a moment of starting was refused (window not focused, browser policy), not Esc'd.
     let since = 0;
@@ -141,7 +168,25 @@ EM_JS(void, rf_present_hide, (), {
     if (globalThis.rfGL) globalThis.rfGL.c.style.display = 'none';
 });
 
+EM_JS(int, rf_take_button, (), {
+    const rf = globalThis.rfInput;
+    if (!rf || !rf.btn.length) return -1;
+    return rf.btn.shift();
+});
+
+EM_JS(void, rf_release_all, (), {
+    const rf = globalThis.rfInput;
+    if (rf) rf.btn.length = 0;
+});
+
+EM_JS(void, rf_publish, (const char *json), {
+    globalThis.rfState = UTF8ToString(json);
+});
+
 namespace web {
+void publishState(const char *json) { rf_publish(json); }
+int takeButton() { return rf_take_button(); }
+void clearButtons() { rf_release_all(); }
 bool presentInit() { return rf_present_init() != 0; }
 void present(const uint32_t *pixels, int w, int h, int dw, int dh, int vx, int vy, int vw, int vh)
 {
