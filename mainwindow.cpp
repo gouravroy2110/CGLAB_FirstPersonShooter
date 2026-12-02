@@ -138,6 +138,13 @@ bool MainWindow::isActionPressed(KeyAction act) const
 {
     if (act < 0 || act >= ACT_COUNT) return false;
     if (m_touchUI && touchAction(act)) return true;                    // a finger on the screen
+    if (m_cvMode) {                                                    // CV MODE: the steering hand points the way
+        const float T = 0.38f;                                         // ~22 degrees either side of an axis stays one direction
+        if (act == ACT_MOVE_FWD && m_cvMoveY < -T) return true;
+        if (act == ACT_MOVE_BACK && m_cvMoveY > T) return true;
+        if (act == ACT_MOVE_LEFT && m_cvMoveX < -T) return true;
+        if (act == ACT_MOVE_RIGHT && m_cvMoveX > T) return true;
+    }
     int k = m_keyBinds[act];
     return k > 0 && m_keys.count(k) > 0;
 }
@@ -3965,7 +3972,7 @@ bool MainWindow::snapshot(const QString &dir)
         int w2 = pl.curWeapon;
         int shots0 = m_gs.shotsFired;
         CvFrame thumb = base; thumb.hand = true; thumb.gesture = "None"; thumb.thumbOut = true;                    // the finger gun: fire
-        thumb.up[0] = thumb.up[1] = true; thumb.fingers = 2;
+        thumb.up[0] = true; thumb.fingers = 1; thumb.reach = 0.85f;                                             // index only, thumb well out
         feed(thumb, 0.4f); feed(base, 0.3f);
         int shots = m_gs.shotsFired - shots0;
         log(QString("cv mode: calibrated=%1, head right -> lean %2 (expect > 0.5), head turned -> view turned %3 rad and back to %4, "
@@ -3973,6 +3980,75 @@ bool MainWindow::snapshot(const QString &dir)
             .arg(cal).arg(leanR, 0, 'f', 2).arg(turned, 0, 'f', 2).arg(back, 0, 'f', 2).arg(ducked).arg(aimed).arg(cooking).arg(gren0).arg(gren1)
             .arg(w0 >= 0 ? WEAPONS[w0].shortName : "-").arg(w1 >= 0 ? WEAPONS[w1].shortName : "-")
             .arg(w2 >= 0 ? WEAPONS[w2].shortName : "-").arg(shots));
+        // held finger gun on a semi-automatic pistol: keeps firing at the pistol's own rate
+        pl.hp = 9999;
+        for (auto &e : m_gs.enemies) e.fireCooldown = 999.f;
+        int pw = pl.curWeapon;
+        if (pw >= 0) { pl.mag[pw] = 12; pl.reserve[pw] = 60; }
+        shots0 = m_gs.shotsFired;
+        feed(thumb, 2.0f);
+        int heldShots = m_gs.shotsFired - shots0;
+        feed(base, 0.5f);
+        // pointed at the camera: MediaPipe calls it a fist, the 3D joints say finger gun
+        if (pw >= 0) { pl.mag[pw] = 12; pl.reserve[pw] = 60; }
+        CvFrame angled = base; angled.hand = true; angled.gesture = "Closed_Fist"; angled.gscore = 0.8f;
+        angled.ibend = 45.f; angled.reach = 0.7f;
+        shots0 = m_gs.shotsFired;
+        feed(angled, 1.0f);
+        int angledShots = m_gs.shotsFired - shots0;
+        bool angledCook = m_cooking;
+        // mid-burst wobble: the thumb reads as tucked (would be "1 finger" = knife) and the hand drops
+        // out for 0.2 s; the burst carries on, the weapon stays
+        CvFrame wobble = angled; wobble.reach = 0.42f; wobble.ibend = 85.f;
+        CvFrame lost = base;                                        // no hand at all
+        feed(wobble, 0.4f); feed(lost, 0.2f); feed(angled, 0.4f);
+        int wobbleW = pl.curWeapon;
+        bool stillFiring = m_cvFiring;
+        feed(base, 0.6f);
+        bool stopped = !m_cvFiring;
+        // a V sign whose thumb reads 0.6 out (as logged from real hands) and that MediaPipe also sees:
+        // always 2 fingers, never the gun; and from a held gun, raising the middle finger ends the fire
+        if (pw >= 0) { pl.mag[pw] = 12; pl.reserve[pw] = 60; }
+        CvFrame vsign = base; vsign.hand = true; vsign.gesture = "Victory"; vsign.gscore = 0.8f;
+        vsign.up[0] = vsign.up[1] = true; vsign.fingers = 2; vsign.reach = 0.6f; vsign.thumbOut = false;
+        shots0 = m_gs.shotsFired;
+        feed(vsign, 0.6f);
+        QString vGest = m_cvGesture; int vShots = m_gs.shotsFired - shots0;
+        feed(base, 0.5f);
+        feed(thumb, 0.5f); feed(vsign, 0.5f);
+        bool vEnds = !m_cvFiring && m_cvGesture == "Finger_2";
+        feed(base, 0.5f);
+        // a lone index finger with the thumb half out (0.6): neither the gun nor the knife
+        CvFrame half = base; half.hand = true; half.up[0] = true; half.fingers = 1; half.reach = 0.62f;
+        int halfW0 = pl.curWeapon; shots0 = m_gs.shotsFired;
+        feed(half, 0.6f);
+        bool halfNothing = pl.curWeapon == halfW0 && m_gs.shotsFired == shots0 && m_cvGesture == "None";
+        feed(base, 0.5f);
+        if (pw >= 0) { pl.mag[pw] = 12; pl.reserve[pw] = 60; }
+        // the steering hand: point up = forward, right = strafe right, fist = stop
+        auto fwdOf = [&](float x0, float y0) { return (pl.posX - x0) * pl.dirX + (pl.posY - y0) * pl.dirY; };
+        auto rightOf = [&](float x0, float y0) { return -(pl.posX - x0) * pl.dirY + (pl.posY - y0) * pl.dirX; };
+        CvFrame walk = base; walk.mhand = true; walk.mpoint = true; walk.mdx = 0.f; walk.mdy = -1.f;
+        float sx = pl.posX, sy = pl.posY;
+        feed(walk, 0.8f);
+        float wentFwd = fwdOf(sx, sy);
+        CvFrame strafe = walk; strafe.mdx = 1.f; strafe.mdy = 0.f;
+        sx = pl.posX; sy = pl.posY;
+        feed(strafe, 0.8f);
+        float wentRight = rightOf(sx, sy);
+        CvFrame stopF = walk; stopF.mpoint = false;
+        feed(stopF, 0.5f);
+        sx = pl.posX; sy = pl.posY;
+        feed(stopF, 0.5f);
+        float drift = std::hypot(pl.posX - sx, pl.posY - sy);
+        log(QString("cv mode 2: finger gun held 2 s on %1 -> shots %2 (expect > 3), pointed at the camera (MediaPipe: fist) -> shots %3, cooking %4 (expect 0), "
+                    "wobble + 0.2 s lost -> weapon %5 still firing %6 (expect 1), hand down -> stopped %7, "
+                    "left hand up -> forward %8, right -> strafe %9, fist -> drift %10 (expect ~0); "
+                    "V sign -> %11 shots %12 (expect Finger_2, 0), gun then V -> fire ends %13, half-out thumb -> nothing %14")
+            .arg(pw >= 0 ? WEAPONS[pw].shortName : "-").arg(heldShots).arg(angledShots).arg(angledCook)
+            .arg(wobbleW >= 0 ? WEAPONS[wobbleW].shortName : "-").arg(stillFiring).arg(stopped)
+            .arg(wentFwd, 0, 'f', 2).arg(wentRight, 0, 'f', 2).arg(drift, 0, 'f', 3)
+            .arg(vGest).arg(vShots).arg(int(vEnds)).arg(int(halfNothing)));
         run(1); save("99_cv_mode");
         stopCvMode();
     }

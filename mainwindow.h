@@ -536,6 +536,7 @@ private:
     CvCalib  m_cvCal;
     float    m_cvLean = 0.f, m_cvYawApplied = 0.f, m_cvPitchApplied = 0.f;
     bool     m_cvCrouch = false, m_cvAds = false, m_cvFiring = false, m_cvJaw = false, m_cvGestDone = false;
+    float    m_cvMoveX = 0.f, m_cvMoveY = 0.f;     // CV MODE walking: where the steering hand points (y < 0 = forward)
     QString  m_cvGesture = "None", m_cvCandidate = "None";
     float    m_cvCandT = 0.f, m_cvGestT = 0.f;
     void startCvMode();

@@ -31,6 +31,11 @@ struct CvFrame {
     int     fingers = 0;                 // how many of them
     bool    thumbOut = false;
     float   gscore = 0.f;
+    float   ibend = 180.f;               // index finger: bend at its two joints, degrees (0 = straight)
+    float   reach = 0.f;                 // thumb tip from the index knuckle, in palm lengths
+    // the steering hand (a second hand, on the left of the picture): which way it points
+    bool    mhand = false, mpoint = false;
+    float   mdx = 0.f, mdy = 0.f;        // direction in the picture, y down (0,-1 = forward)
     std::vector<uint8_t> thumb;          // 96 x 72 grey camera image
 };
 

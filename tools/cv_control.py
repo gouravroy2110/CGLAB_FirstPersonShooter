@@ -6,9 +6,12 @@
 # Each camera frame goes through two MediaPipe models:
 #   face landmarker      -> 478 face points + blendshapes: where the head is, how it's turned and tilted,
 #                           how close it is, whether the mouth is open
-#   gesture recognizer   -> one hand: Closed_Fist, Open_Palm, Thumb_Up, ILoveYou, ... and its 21 points,
-#                           from which we see which fingers are up and whether the thumb is out (finger counts,
-#                           the finger gun)
+#   gesture recognizer   -> up to two hands: Closed_Fist, Open_Palm, Thumb_Up, ILoveYou, ... and 21 points
+#                           each, from which we see which fingers are up and whether the thumb is out (finger
+#                           counts, the finger gun). Your RIGHT hand is the action hand and your LEFT hand
+#                           steers: it points the way to walk (move_hand). Which hand is which is decided by
+#                           where it is: left of your nose = left hand (hand_side), so a left hand alone only
+#                           ever walks, never fires.
 # and the results go to the game as one small JSON datagram on UDP 127.0.0.1:47888, about 30 times a
 # second, with a 96x72 grey thumbnail of the camera so the game can show what it sees.
 #
@@ -66,8 +69,41 @@ def finger_count(wl):
     palm = np.linalg.norm(P[9] - P[0]) + 1e-9                    # wrist to the middle finger's base
     reach = np.linalg.norm(P[4] - P[5]) / palm                    # thumb tip away from the index knuckle
     thumb = reach > 0.5
-    finger_count.last = (bends, reach)                            # for the log
+    finger_count.last = (bends, reach)                            # for the log (and the game: see main)
     return ''.join('1' if u else '0' for u in up), bool(thumb)
+
+
+def move_hand(hl, wl):
+    """The steering hand: which way its index finger points in the picture.
+
+    Returns (pointing, dx, dy): pointing is False for a fist or a hand with no straight index finger
+    (stop); dx, dy is the direction in the (mirrored) picture, y down, about unit length. A finger
+    pointed straight at the camera looks short in the picture: that counts as forward (0, -1)."""
+    fb, _ = finger_count(wl)
+    bends, _ = finger_count.last
+    if bends[0] > 80.0:                                           # index bent: a fist or a relaxed hand
+        return False, 0.0, 0.0
+    vx, vy = hl[8].x - hl[5].x, hl[8].y - hl[5].y                 # index knuckle -> tip, in the picture
+    palm = math.hypot(hl[9].x - hl[0].x, hl[9].y - hl[0].y) + 1e-6
+    n = math.hypot(vx, vy)
+    if n < 0.35 * palm:                                           # pointing at the screen
+        return True, 0.0, -1.0
+    return True, vx / n, vy / n
+
+
+def hand_side(hr, i, cx, nose_x):
+    """'L' or 'R': which of your hands this is, in the mirrored picture (your left hand on the left).
+
+    Mostly by position: a hand clearly left of your nose is your left hand. Near the middle (or with no
+    face in view) MediaPipe's own handedness label decides; it assumes a mirrored selfie picture,
+    which is what we give it."""
+    if nose_x is not None and abs(cx - nose_x) > 0.06:
+        return 'L' if cx < nose_x else 'R'
+    if hr.handedness and i < len(hr.handedness) and hr.handedness[i]:
+        lab = hr.handedness[i][0].category_name
+        if lab in ('Left', 'Right'):
+            return lab[0]
+    return 'L' if cx < (nose_x if nose_x is not None else 0.5) else 'R'
 
 
 def face_measures(lm, blend):
@@ -117,7 +153,7 @@ def main():
         running_mode=vision.RunningMode.VIDEO, num_faces=1, output_face_blendshapes=True))
     hands = vision.GestureRecognizer.create_from_options(vision.GestureRecognizerOptions(
         base_options=BaseOptions(model_asset_path=model_path('gesture_recognizer.task')),
-        running_mode=vision.RunningMode.VIDEO, num_hands=1))
+        running_mode=vision.RunningMode.VIDEO, num_hands=2))
 
     cap = cv2.VideoCapture(args.camera, cv2.CAP_DSHOW if os.name == 'nt' else cv2.CAP_ANY)
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640); cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
@@ -154,14 +190,34 @@ def main():
         if fr.face_landmarks:
             msg.update(face_measures(fr.face_landmarks[0], fr.face_blendshapes[0] if fr.face_blendshapes else None))
             msg['face'] = 1
-        if hr.gestures and hr.gestures[0]:
-            g = hr.gestures[0][0]
+        found = [i for i in range(len(hr.hand_landmarks)) if i < len(hr.gestures) and hr.gestures[i]]
+        act = -1; mv = -1
+        cx = {i: sum(l.x for l in hr.hand_landmarks[i]) / 21.0 for i in found}
+        if found:
+            # your right hand acts, your left hand steers; two hands read as the same side: the one
+            # further left steers
+            nose_x = msg['x'] if msg['face'] else None
+            side = {i: hand_side(hr, i, cx[i], nose_x) for i in found}
+            rights = [i for i in found if side[i] == 'R']; lefts = [i for i in found if side[i] == 'L']
+            if len(found) > 1 and (not rights or not lefts):
+                lefts = [min(found, key=lambda i: cx[i])]; rights = [max(found, key=lambda i: cx[i])]
+            if rights: act = max(rights, key=lambda i: cx[i])
+            if lefts: mv = min(lefts, key=lambda i: cx[i])
+        if mv >= 0:
+            mwl = hr.hand_world_landmarks[mv] if hr.hand_world_landmarks else hr.hand_landmarks[mv]
+            pointing, mdx, mdy = move_hand(hr.hand_landmarks[mv], mwl)
+            msg.update(mhand=1, mpoint=int(pointing), mdx=round(mdx, 3), mdy=round(mdy, 3))
+            msg['mx'] = cx[mv]
+        if act >= 0:
+            g = hr.gestures[act][0]
             msg.update(hand=1, gesture=g.category_name or 'None', gscore=round(float(g.score), 3))
-            hl = hr.hand_landmarks[0]
+            hl = hr.hand_landmarks[act]
             msg['hx'] = sum(l.x for l in hl) / len(hl); msg['hy'] = sum(l.y for l in hl) / len(hl)
-            wl = hr.hand_world_landmarks[0] if hr.hand_world_landmarks else hl
+            wl = hr.hand_world_landmarks[act] if hr.hand_world_landmarks else hl
             msg['fbits'], msg['thumbout'] = finger_count(wl)
             b, reach = finger_count.last
+            msg['ibend'] = round(b[0], 1); msg['reach'] = round(reach, 3)
+            msg['thumbout'] = reach >= 0.7                           # the finger gun's thumb (see cvSign in the game)
             log.write('%7d  %-12s %.2f  %5.0f %5.0f %5.0f %5.0f   %.2f   %s %s\n' % (ts, msg['gesture'], msg['gscore'], b[0], b[1], b[2], b[3], reach, msg['fbits'], msg['thumbout']))
             log.flush()
         thumb = cv2.resize(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY), (THUMB_W, THUMB_H), interpolation=cv2.INTER_AREA)
@@ -177,6 +233,15 @@ def main():
             if msg['hand']:
                 cv2.putText(frame, '%s %.2f  fingers %s thumb %s' % (msg['gesture'], msg['gscore'], msg.get('fbits', '----'), msg.get('thumbout')),
                             (10, 50), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 200, 255), 2)
+            if msg.get('mhand'):
+                cv2.putText(frame, 'move hand: %s  dir %+.2f %+.2f' % ('pointing' if msg['mpoint'] else 'stop', msg['mdx'], msg['mdy']),
+                            (10, 76), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 200, 0), 2)
+            # which hand is which, on the hands themselves
+            if msg['hand']:
+                cv2.putText(frame, 'RIGHT: ACTION  thumb %.2f' % msg.get('reach', 0), (int(msg['hx'] * w) - 60, int(msg['hy'] * h) - 40),
+                            cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 200, 255), 2)
+            if msg.get('mhand'):
+                cv2.putText(frame, 'LEFT: WALK', (int(msg['mx'] * w) - 40, int(h * 0.5)), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 200, 0), 2)
             cv2.imshow('Raster FPS - CV controls (Esc closes)', frame)
             if cv2.waitKey(1) == 27: break
 

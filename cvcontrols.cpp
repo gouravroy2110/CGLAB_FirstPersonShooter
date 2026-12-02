@@ -9,12 +9,19 @@
 //    head dropped               ->  crouch
 //    face closer to the screen  ->  aim down sights
 //    1 / 2 / 3 / 4 fingers up   ->  weapon slot 1 / 2 / 3 / 4 (thumb tucked in)
-//    finger gun (thumb up,      ->  fire (held: automatic fire)
-//      index pointing)
+//    finger gun (thumb up,      ->  fire; held, every gun keeps firing at its own rate
+//      index pointing)              (recognised from the hand's 3D joints, at any angle)
 //    fist (hold, then open)     ->  cook a grenade, throw it
 //    open palm (hold)           ->  reload
 //    the rock-on sign           ->  use: pick up / swap a gun, open a door
 //    mouth wide open            ->  quick melee
+//
+//  With TWO hands in view, the one on the left of the picture steers and the
+//  right one does all of the above:
+//    left hand points up, or    ->  walk forward
+//      at the screen
+//    points down / left / right ->  walk back / strafe left / strafe right
+//    fist, or no left hand      ->  stop
 //
 //  Everything is relative to your neutral pose, measured during the first
 //  second with a face in view ([K] measures it again). Gestures must be seen
@@ -63,17 +70,42 @@ void MainWindow::resetCvState()
     m_cvLean = 0.f; m_cvYawApplied = 0.f; m_cvPitchApplied = 0.f;
     m_cvCrouch = false; m_cvAds = false; m_cvFiring = false; m_cvJaw = false;
     m_cvGesture = "None"; m_cvCandidate = "None"; m_cvCandT = 0.f; m_cvGestT = 0.f; m_cvGestDone = false;
+    m_cvMoveX = m_cvMoveY = 0.f;
 }
 
 // The hand sign the camera sees, from MediaPipe's gesture and our own finger count
-static QString cvSign(const CvFrame &f)
+static QString cvSign(const CvFrame &f, const QString &current)
 {
     if (!f.hand) return "None";
-    if (f.gesture == "Closed_Fist" && f.gscore >= CV_GESTURE_SCORE) return "Closed_Fist";
-    if (f.gesture == "ILoveYou" && f.gscore >= CV_GESTURE_SCORE) return "ILoveYou";
-    if ((f.gesture == "Open_Palm" && f.gscore >= CV_GESTURE_SCORE) || (f.fingers == 4 && f.thumbOut)) return "Open_Palm";
-    if (f.thumbOut && f.up[0] && !f.up[2] && !f.up[3]) return "Gun";          // the finger gun: thumb up, index (and middle) out
-    if (!f.thumbOut && f.fingers >= 1 && f.fingers <= 4) return QString("Finger_%1").arg(f.fingers);
+    // Every sign is ONE pattern of straight fingers (from the hand's 3D joint angles, so it holds at
+    // any angle) plus how far the thumb sticks out, so no two signs can be confused. The thumb limits
+    // come from logged hands (tools/cv_hand_log.txt): a tucked thumb reads 0.4-0.6 palm lengths from
+    // the index knuckle (a V sign up to ~0.6), a finger gun's thumb 0.7-1.2.
+    //   finger gun   index only, thumb out >= 0.7        1 finger     index only, thumb < 0.55
+    //   2 fingers    index + middle (thumb ignored)      3 fingers    index + middle + ring
+    //   4 fingers    all four, thumb < 0.55              open palm    all four, thumb >= 0.55
+    //   rock on      index + little                      fist         none, thumb < 0.7
+    // Between 0.55 and 0.7 a lone index finger is nothing: a half-made gun never picks the knife.
+    // A held finger gun keeps looser limits, so a shaky reading mid-burst neither stops the fire nor
+    // turns into "1 finger"; the middle finger going up (2) always ends it.
+    const bool holding = current == "Gun";
+    const bool idx = f.up[0] || f.ibend < (holding ? 100.f : 70.f);
+    const bool mid = f.up[1], ring = f.up[2], lit = f.up[3];
+    const float r = f.reach;
+    if (idx && !mid && !ring && !lit) {
+        if (r >= (holding ? 0.55f : 0.7f) || holding) return "Gun";
+        return r < 0.55f ? "Finger_1" : "None";
+    }
+    if (idx && lit && !mid && !ring) return "ILoveYou";
+    if (idx && mid && ring && lit) return r >= 0.55f ? "Open_Palm" : "Finger_4";
+    if (idx && mid && ring) return "Finger_3";
+    if (idx && mid) return "Finger_2";
+    if (!idx && !mid && !ring && !lit) return r < 0.7f ? "Closed_Fist" : "None";   // a thumbs-up isn't a fist
+    // a pattern that is none of these (e.g. middle finger alone): MediaPipe's own label, when it's sure
+    if (f.gscore >= CV_GESTURE_SCORE) {
+        if (f.gesture == "Closed_Fist" || f.gesture == "Open_Palm" || f.gesture == "ILoveYou") return f.gesture;
+        if (f.gesture == "Victory") return "Finger_2";
+    }
     return "None";
 }
 
@@ -144,23 +176,43 @@ void MainWindow::updateCvControls(float dt)
     bool adsWant = m_cvAds ? closer > 1.08f : closer > 1.16f;
     if (adsWant != m_cvAds) { m_cvAds = adsWant; pl.adsMode = adsWant; }
 
+    // --- walk: the second hand (left of the picture) points the way; a fist or no hand stops ---
+    float mxWant = 0.f, myWant = 0.f;
+    if (m_cvIn->age() < 0.6f && f.mhand && f.mpoint) { mxWant = f.mdx; myWant = f.mdy; }
+    float km = std::min(1.f, dt * 12.f);
+    m_cvMoveX += (mxWant - m_cvMoveX) * km; m_cvMoveY += (myWant - m_cvMoveY) * km;
+
     // --- mouth open: quick melee ------------------------------------------------------------------
     bool jaw = live && f.jaw > 0.5f;
     if (jaw && !m_cvJaw && pl.hp > 0) quickMelee();
     m_cvJaw = jaw;
 
     // --- hand gestures: held for a few frames before they count -------------------------------------
-    QString seen = m_cvIn->age() < 0.6f ? cvSign(f) : QString("None");
+    QString seen = m_cvIn->age() < 0.6f ? cvSign(f, m_cvGesture) : QString("None");
     if (seen != m_cvCandidate) { m_cvCandidate = seen; m_cvCandT = 0.f; }
     else m_cvCandT += dt;
-    if (m_cvCandT >= CV_GESTURE_HOLD && m_cvCandidate != m_cvGesture) {
+    // letting go of the finger gun takes longer than picking a sign: a hand the tracker loses for a
+    // moment (a finger pointed straight at the camera) doesn't break a burst
+    const float need = m_cvGesture == "Gun" ? 0.3f : CV_GESTURE_HOLD;
+    if (m_cvCandT >= need && m_cvCandidate != m_cvGesture) {
         QString from = m_cvGesture;
         m_cvGesture = m_cvCandidate; m_cvGestT = 0.f; m_cvGestDone = false;
         cvGestureChanged(from, m_cvGesture);
     }
     m_cvGestT += dt;
     if (m_cvGesture == "Open_Palm" && !m_cvGestDone && m_cvGestT > 0.35f && pl.hp > 0) { startReload(); m_cvGestDone = true; }
-    if (m_cvFiring) m_lmb = true;                                          // pointing keeps the trigger down
+    if (m_cvFiring) {
+        m_lmb = true;                                                      // pointing keeps the trigger down
+        // ...and the finger gun is a held trigger for EVERY gun: a hand can't "click" again, so
+        // semi-automatic, burst and bolt guns refire as soon as their fire delay allows (tryFire
+        // waits out the delay, reloads and swaps itself); a charge gun fires each time it's full
+        const int w = pl.curWeapon;
+        if (w >= 0 && pl.hp > 0) {
+            const WeaponDef &d = WEAPONS[w];
+            if (d.mode == FM_CHARGE) { if (m_charging && pl.charge >= 1.f) releaseTrigger(); else if (!m_charging) tryFire(); }
+            else if (!d.automatic && d.mode != FM_BEAM) tryFire();
+        }
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -172,7 +224,7 @@ void MainWindow::renderCvPanel()
     const CvFrame &f = m_cvIn->frame();
     const int S = 3, TW = CvInput::THUMB_W, TH = CvInput::THUMB_H;          // thumbnail at 1.5x (S/2)
     const int pw = TW * S / 2 + 12, px = W - pw - 10, py = 64;
-    const int ph = TH * S / 2 + 98;
+    const int ph = TH * S / 2 + 112;
     m_cv.blendRect(px, py, pw, ph, withAlpha(UI_BG, 215));
     m_cv.rectOutline(px, py, pw, ph, withAlpha(AMBER, 150), 1);
     const int ix = px + 6, iy = py + 18, iw = TW * S / 2, ih = TH * S / 2;
@@ -230,4 +282,14 @@ void MainWindow::renderCvPanel()
     if (m_cvGesture == "None" && f.hand) g = "HAND";
     text(mx, cy2 + 18, mw, 14, Qt::AlignCenter, g, m_cvGesture != "None" ? QColor(120, 200, 255) : QColor(150, 150, 150), 9, 900, false);
     text(mx, cy2 + 34, mw, 12, Qt::AlignCenter, "1-4 FINGERS: WEAPON   FINGER GUN: FIRE", QColor(130, 130, 130), 7, 600, false);
+    // the steering hand
+    QString walk = "LEFT HAND: POINT TO WALK";
+    const float T = 0.38f;
+    if (std::fabs(m_cvMoveX) > T || std::fabs(m_cvMoveY) > T) {
+        QStringList d;
+        if (m_cvMoveY < -T) d << "FORWARD"; else if (m_cvMoveY > T) d << "BACK";
+        if (m_cvMoveX < -T) d << "LEFT"; else if (m_cvMoveX > T) d << "RIGHT";
+        walk = "WALK " + d.join(" + ");
+    }
+    text(mx, cy2 + 48, mw, 12, Qt::AlignCenter, walk, walk.startsWith("WALK") ? QColor(110, 220, 140) : QColor(130, 130, 130), 7, 700, false);
 }

@@ -119,6 +119,11 @@ void CvInput::onDatagram()
         for (int i = 0; i < 4 && i < fb.size(); i++) { f.up[i] = fb[i] == '1'; f.fingers += f.up[i]; }
         f.thumbOut = o.value("thumbout").toBool();
         f.gscore = float(o.value("gscore").toDouble());
+        f.ibend = float(o.value("ibend").toDouble(180.0));
+        f.reach = float(o.value("reach").toDouble());
+        f.mhand = o.value("mhand").toInt() != 0;
+        f.mpoint = o.value("mpoint").toInt() != 0;
+        f.mdx = float(o.value("mdx").toDouble()); f.mdy = float(o.value("mdy").toDouble());
         QByteArray t = QByteArray::fromBase64(o.value("thumb").toString().toLatin1());
         if (t.size() == THUMB_W * THUMB_H) f.thumb.assign(t.begin(), t.end());
         m_frame = std::move(f);
